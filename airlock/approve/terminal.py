@@ -76,7 +76,8 @@ def render_prompt(request: ApprovalRequest, timeout: float) -> str:
 
 
 def _open_dev_tty() -> int:
-    return os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    # O_NOCTTY is POSIX-only (Windows uses the console path below).
+    return os.open("/dev/tty", os.O_RDWR | getattr(os, "O_NOCTTY", 0))
 
 
 class TerminalApprover:
