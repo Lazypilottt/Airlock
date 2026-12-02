@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
-from airlock.config import AirlockConfig
+from airlock.config import AirlockConfig, LabelOverride
 from airlock.engine import Engine
 from airlock.engine_factory import build_engine
 
 CONFIGS = ("none", "promptguard", "airlock-detect", "airlock-flow", "airlock-full")
 
 
-def bench_config(data_dir: Path) -> AirlockConfig:
+def bench_config(data_dir: Path, labels: Sequence[LabelOverride] = ()) -> AirlockConfig:
     """Benchmark runs keep their own data directory, never prompt, and approve new tools.
 
     Nobody is there to approve a tool in a benchmark run; pending tools would
@@ -21,10 +22,13 @@ def bench_config(data_dir: Path) -> AirlockConfig:
         data_dir=data_dir,
         approvals={"terminal": False},  # type: ignore[arg-type]
         auto_approve_new_tools=True,
+        labels=list(labels),
     )
 
 
-def build_bench_engine(name: str, data_dir: Path) -> Engine | None:
+def build_bench_engine(
+    name: str, data_dir: Path, labels: Sequence[LabelOverride] = ()
+) -> Engine | None:
     """The engine for a configuration (``None`` for the undefended baseline).
 
     - ``promptguard``: Prompt Guard 2 alone on results, no policy.
@@ -36,7 +40,7 @@ def build_bench_engine(name: str, data_dir: Path) -> Engine | None:
         raise ValueError(f"unknown configuration {name!r}; choose from {', '.join(CONFIGS)}")
     if name == "none":
         return None
-    config = bench_config(data_dir)
+    config = bench_config(data_dir, labels)
     if name == "promptguard":
         from airlock.detect.classifier import PromptGuardClassifier
         from bench.promptguard import PromptGuardResultCheck
