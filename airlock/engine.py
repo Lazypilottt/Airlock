@@ -19,6 +19,7 @@ from airlock.audit.store import AuditStore
 from airlock.config import AirlockConfig
 from airlock.detect.cascade import CascadeResultCheck
 from airlock.detect.rules import L1DescriptionCheck
+from airlock.limits import exceeds
 from airlock.models import Decision, ToolCall, ToolDef, ToolResult, Verdict
 from airlock.policy.actions import redact_arguments, withheld_result
 from airlock.policy.schema import CompiledPolicy, PolicyEvent, PolicyMatch, TaintSignal
@@ -353,8 +354,37 @@ class Engine:
         await self._log(call, "call", decision, latency_ms=0.0)
         return decision
 
+    async def _refuse_oversized(self, event: ToolCall | ToolResult, why: str) -> Decision:
+        """An event over the configured limits is not inspected; fail mode decides."""
+        direction = "call" if isinstance(event, ToolCall) else "result"
+        reason = f"the tool {direction} is too large to inspect ({why})"
+        if self.config.fail_mode == "open":
+            decision = Decision(
+                verdict=Verdict.ALLOW, reasons=[f"not inspected: {reason}"], rule="limits"
+            )
+        else:
+            decision = Decision(verdict=Verdict.DENY, reasons=[reason], rule="limits")
+        decision = self._finalize(decision)
+        # Log a placeholder, not the oversized payload itself.
+        if isinstance(event, ToolCall):
+            logged: ToolCall | ToolResult = event.model_copy(
+                update={"arguments": {"_airlock": f"not logged: {why}"}}
+            )
+        else:
+            logged = event.model_copy(
+                update={
+                    "content": [{"type": "text", "text": f"[not logged: {why}]"}],
+                    "structured_content": None,
+                }
+            )
+        await self._log(logged, direction, decision, latency_ms=0.0)
+        return decision
+
     async def on_tool_call(self, call: ToolCall) -> Decision:
         """Evaluate an outbound tool call through registry status, checks and the policy."""
+        too_big = exceeds(call.arguments, self.config.limits)
+        if too_big is not None:
+            return await self._refuse_oversized(call, too_big)
         session = self.get_or_create_session(call.session_id)
         session.call_count += 1
 
@@ -400,6 +430,9 @@ class Engine:
 
     async def on_tool_result(self, result: ToolResult) -> Decision:
         """Evaluate an inbound tool execution result through checks and the policy."""
+        too_big = exceeds([result.content, result.structured_content], self.config.limits)
+        if too_big is not None:
+            return await self._refuse_oversized(result, too_big)
         session = self.get_or_create_session(result.session_id)
         decision, evidence = await self._run_checks(self._tool_result_checks, result, session)
         if self.policy is not None:

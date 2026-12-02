@@ -17,12 +17,12 @@ Each `airlock wrap` process keeps its own taint table, so a value read through
 one wrapped server and sent through a different wrapped server is not caught.
 Flows within a single server are caught.
 
-## Resource limits outside stdio
+## Resource limits
 
-The stdio transport bounds individual JSON-RPC lines and pending requests, but
-direct callers of the transport-agnostic engine can still submit very large
-strings or deeply nested structured content. Applications embedding the engine
-should enforce input-size and nesting limits at their event boundary.
+The engine refuses to inspect a tool call or result over `limits:` (default
+1 MiB of text, 64 levels of nesting, 100,000 values); under `fail_mode:
+closed` it is denied, under `open` it passes uninspected. The transports also
+cap each message at 1 MiB. Neither bounds the number of calls per second.
 
 ## Optional classifier availability
 

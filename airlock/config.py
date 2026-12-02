@@ -15,6 +15,8 @@ from pydantic import (
     model_validator,
 )
 
+from airlock.limits import LimitsConfig
+
 
 class ConfigError(Exception):
     """Raised when configuration loading or validation fails."""
@@ -187,6 +189,7 @@ class AirlockConfig(BaseModel):
     tool_overrides: dict[str, ThresholdOverride] = Field(default_factory=dict)
     labels: list[LabelOverride] = Field(default_factory=list)
     taint: TaintConfig = Field(default_factory=TaintConfig)
+    limits: LimitsConfig = Field(default_factory=LimitsConfig)
     trusted_values: list[str] = Field(default_factory=list)
     policy: Path | None = Field(
         default=None,
