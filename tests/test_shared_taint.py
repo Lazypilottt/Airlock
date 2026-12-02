@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import stat
+import sys
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from airlock.config import AirlockConfig, ClassifierConfig, LabelOverride, TaintConfig
 from airlock.engine_factory import build_engine
@@ -100,6 +103,7 @@ async def test_other_clients_and_opt_out_do_not_share(tmp_path: Path) -> None:
     assert (await _send(off, "claude-desktop", KEY)).verdict is Verdict.ALLOW
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
 async def test_the_store_is_private_to_the_user(tmp_path: Path) -> None:
     await _read_secret(_config(tmp_path), "claude-desktop")
     mode = stat.S_IMODE(shared_taint_path(tmp_path).stat().st_mode)

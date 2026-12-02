@@ -3,20 +3,25 @@
 > **Demo video:** coming soon. See [`docs/demo-script.md`](https://github.com/Lazypilottt/Airlock/blob/main/docs/demo-script.md).
 
 A local firewall for AI agents that use MCP tools. Airlock sits between your
-MCP client (Claude Desktop, Cursor, your own agent) and its tool servers, and
+MCP client (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, your own
+agent) and its tool servers, and
 checks every tool call and every tool result: prompt injection in results,
 untrusted or secret data on its way out, planted honeytokens, poisoned and
 rug-pulled tool definitions. It runs on your machine and sends nothing
 anywhere unless you turn a feature on.
 
 ```bash
-uv tool install airlock-mcp   # once published to PyPI; until then, from a clone: uv pip install -e .
+uv tool install airlock-mcp                  # installs the `airlock` command
+uvx --from airlock-mcp airlock attack --sdk  # or try it once without installing
 ```
+
+The package is `airlock-mcp`; the command it installs is `airlock` (so `uvx`
+needs `--from airlock-mcp`). `pipx install airlock-mcp` works too.
 
 ## Quick start
 
 ```bash
-airlock init --mode shadow     # wrap your Claude Desktop / Cursor servers, log only
+airlock init --mode shadow     # wrap your MCP clients' servers, log only
 # restart the client and use it for a while, then:
 airlock report --since 1d      # what Airlock would have stopped
 airlock dashboard              # timeline, flows, tools (local, one-time link)
@@ -96,16 +101,12 @@ The full list, with the reasons, is in
 
 Prerequisites: Python >= 3.12 and [`uv`](https://docs.astral.sh/uv/).
 
-Install from source or via uv:
+From PyPI (see above), or from a clone:
 
 ```bash
-uv pip install -e .
-```
-
-Or install the package:
-
-```bash
-uv pip install airlock-mcp
+git clone https://github.com/Lazypilottt/Airlock && cd Airlock
+uv sync            # creates .venv with the dev tools
+uv run airlock --help
 ```
 
 ## Usage

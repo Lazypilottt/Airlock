@@ -8,11 +8,18 @@ on:
 
 jobs:
   test:
-    name: Check & Test (${{ matrix.os }})
+    name: Check & Test (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
+    # Windows is new and not yet verified; its failures are reported, not blocking.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        python: ["3.12", "3.13"]
+        include:
+          - os: windows-latest
+            python: "3.12"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -23,20 +30,20 @@ jobs:
           version: "latest"
           enable-cache: true
 
-      - name: Set up Python 3.12
-        run: uv python install 3.12
+      - name: Set up Python ${{ matrix.python }}
+        run: uv python install ${{ matrix.python }}
 
       - name: Run Ruff Linter
-        run: uv run --python 3.12 ruff check .
+        run: uv run --python ${{ matrix.python }} ruff check .
 
       - name: Run Ruff Format Check
-        run: uv run --python 3.12 ruff format --check .
+        run: uv run --python ${{ matrix.python }} ruff format --check .
 
       - name: Run Mypy Type Checker
-        run: uv run --python 3.12 mypy airlock
+        run: uv run --python ${{ matrix.python }} mypy airlock
 
       - name: Run Pytest
-        run: uv run --python 3.12 pytest
+        run: uv run --python ${{ matrix.python }} pytest
 
       - name: Red-team report card (scripted agent, no network)
-        run: uv run --python 3.12 airlock attack --sdk
+        run: uv run --python ${{ matrix.python }} airlock attack --sdk
