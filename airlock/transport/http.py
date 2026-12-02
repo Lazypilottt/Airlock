@@ -38,6 +38,7 @@ from starlette.routing import Route
 
 from airlock.engine import Engine
 from airlock.models import Decision, ToolCall, ToolResult, Verdict
+from airlock.transport.oauth import PRM_PREFIX, OAuthBridge
 from airlock.transport.sse import SSEParser, encode_event
 
 MAX_BODY_BYTES = 1_048_576
@@ -171,6 +172,11 @@ class HttpProxy:
         # Calls waiting for a human, by (session, request id), so a client's
         # notifications/cancelled can withdraw them before they are forwarded.
         self._approvals: dict[tuple[str, Any], asyncio.Task[Decision]] = {}
+        self.oauth = OAuthBridge(upstream, self._client)
+        # Re-listing after notifications/tools/list_changed: one at a time.
+        self._relisting = False
+        self._relist_again = False
+        self._background: set[asyncio.Task[None]] = set()
         parts = urlsplit(upstream)
         self._upstream_path = parts.path or "/"
         self._upstream_origin = (parts.scheme, parts.netloc)
@@ -180,6 +186,8 @@ class HttpProxy:
         return Starlette(routes=[Route("/{path:path}", self.handle, methods=methods)])
 
     async def aclose(self) -> None:
+        for task in list(self._background):
+            task.cancel()
         await self._client.aclose()
 
     # -- request plumbing --
@@ -218,6 +226,12 @@ class HttpProxy:
             for key, value in response.headers.items()
             if key.lower() not in _RESPONSE_DROP
         }
+
+    def _client_headers(self, response: httpx2.Response, request: Request) -> dict[str, str]:
+        headers = self._response_headers(response)
+        if response.status_code in (401, 403):
+            self.oauth.rewrite_challenge(headers, request)
+        return headers
 
     def _session(self, request: Request) -> str:
         return request.headers.get("mcp-session-id") or self.session_id
@@ -267,8 +281,12 @@ class HttpProxy:
     async def handle(self, request: Request) -> Response:
         if not self._origin_allowed(request.headers.get("origin")):
             return JSONResponse(_jsonrpc_error(-32600, "Forbidden origin"), status_code=403)
+        if OAuthBridge.handles(request.url.path):
+            return await self.oauth.handle(request)
         target = self._target(request)
         headers = self._forward_headers(request)
+        if request.method == "GET" and request.url.path.startswith(PRM_PREFIX):
+            return await self._resource_metadata(request, target, headers)
         if request.method != "POST":
             return await self._passthrough(request, target, headers, None)
 
@@ -306,17 +324,132 @@ class HttpProxy:
             upstream = await self._send(request, target, headers, body)
         except httpx2.HTTPError as exc:
             return self._bad_gateway(exc)
+        watch = upstream.headers.get("content-type", "").lower().startswith("text/event-stream")
 
         async def stream() -> AsyncIterator[bytes]:
+            nonlocal watch
+            parser = SSEParser()
             try:
                 async for chunk in upstream.aiter_raw():
+                    if watch:
+                        try:
+                            for event in parser.feed(chunk):
+                                self._watch(event.data, headers)
+                        except ValueError:
+                            watch = False  # an oversized event: stop parsing, keep streaming
                     yield chunk
             finally:
                 await upstream.aclose()
 
         return StreamingResponse(
-            stream(), status_code=upstream.status_code, headers=self._response_headers(upstream)
+            stream(),
+            status_code=upstream.status_code,
+            headers=self._client_headers(upstream, request),
         )
+
+    async def _resource_metadata(
+        self, request: Request, target: str, headers: dict[str, str]
+    ) -> Response:
+        """The upstream's protected resource metadata, rewritten for the proxy URL."""
+        try:
+            upstream = await self._send(request, target, headers, None)
+        except httpx2.HTTPError as exc:
+            return self._bad_gateway(exc)
+        try:
+            raw = await upstream.aread()
+        except httpx2.HTTPError as exc:
+            return self._bad_gateway(exc)
+        finally:
+            await upstream.aclose()
+        response_headers = self._response_headers(upstream)
+        if upstream.status_code == 200:
+            try:
+                document = json.loads(raw)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                document = None
+            if isinstance(document, dict):
+                response_headers.pop("content-type", None)
+                return JSONResponse(
+                    self.oauth.rewrite_resource_metadata(document, request),
+                    headers=response_headers,
+                )
+        return Response(raw, status_code=upstream.status_code, headers=response_headers)
+
+    # -- notifications/tools/list_changed --
+
+    def _watch(self, data: str | None, headers: dict[str, str]) -> None:
+        """Re-list the upstream's tools when it says they changed (as stdio does)."""
+        if not data or "list_changed" not in data:
+            return
+        try:
+            payload = json.loads(data)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(payload, dict):
+            return
+        if payload.get("method") != "notifications/tools/list_changed":
+            return
+        _warn("notifications/tools/list_changed received from server; re-listing its tools")
+        if self._relisting:
+            self._relist_again = True
+            return
+        task = asyncio.create_task(self._relist(dict(headers)))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _relist(self, headers: dict[str, str]) -> None:
+        self._relisting = True
+        try:
+            while True:
+                self._relist_again = False
+                tools = await self._fetch_tools(headers)
+                if tools is not None:
+                    await self.engine.on_tools_listed(self.server_id, tools)
+                    for client in sorted(self._clients_noted):
+                        found = await self.engine.report_trifecta(client)
+                        if found is not None:
+                            _warn(f"WARNING: {found.message()}")
+                if not self._relist_again:
+                    break
+        except Exception as exc:
+            _warn(f"Could not re-list tools: {type(exc).__name__}: {exc}")
+        finally:
+            self._relisting = False
+
+    async def _fetch_tools(self, headers: dict[str, str]) -> list[Any] | None:
+        request_id = f"airlock-relist-{uuid.uuid4()}"
+        body = {"jsonrpc": "2.0", "id": request_id, "method": "tools/list", "params": {}}
+        sent = {
+            key: value
+            for key, value in headers.items()
+            if not key.lower().startswith("mcp-param-")
+            and key.lower() not in {"mcp-name", "mcp-method", "last-event-id", "content-type"}
+        }
+        sent["accept"] = "application/json, text/event-stream"
+        sent["content-type"] = "application/json"
+        if any(key.lower() == "mcp-method" for key in headers):
+            sent["mcp-method"] = "tools/list"
+        response = await self._client.post(self.upstream, content=json.dumps(body), headers=sent)
+        content_type = response.headers.get("content-type", "").lower()
+        replies: list[Any] = []
+        if content_type.startswith("application/json"):
+            replies.append(response.json())
+        elif content_type.startswith("text/event-stream"):
+            parser = SSEParser()
+            events = list(parser.feed(response.content))
+            tail = parser.close()
+            for event in [*events, *([tail] if tail is not None else [])]:
+                if event.data:
+                    try:
+                        replies.append(json.loads(event.data))
+                    except json.JSONDecodeError:
+                        continue
+        for reply in replies:
+            if isinstance(reply, dict) and reply.get("id") == request_id:
+                result = reply.get("result")
+                tools = result.get("tools") if isinstance(result, dict) else None
+                return tools if isinstance(tools, list) else None
+        return None
 
     @staticmethod
     def _bad_gateway(exc: Exception) -> Response:
@@ -437,7 +570,7 @@ class HttpProxy:
             return self._bad_gateway(exc)
         request_id = msg.get("id")
         content_type = upstream.headers.get("content-type", "").lower()
-        response_headers = self._response_headers(upstream)
+        response_headers = self._client_headers(upstream, request)
 
         if content_type.startswith("application/json"):
             try:
@@ -460,6 +593,7 @@ class HttpProxy:
                 try:
                     async for chunk in upstream.aiter_raw():
                         for event in parser.feed(chunk):
+                            self._watch(event.data, headers)
                             yield await self._event(event, request_id, kind, context or {})
                     tail = parser.close()
                     if tail is not None:

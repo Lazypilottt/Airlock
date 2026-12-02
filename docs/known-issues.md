@@ -55,13 +55,17 @@ with respect to the classifier, not an indication that the result is benign.
 
 ## `airlock serve`
 
-- Tokens pass through unchanged, so static bearer tokens work. OAuth flows
-  that discover the authorization server through the endpoint URL see the
-  local proxy URL as the resource, which some servers reject; point those
-  clients at the server directly until this is handled.
-- A `notifications/tools/list_changed` is passed on to the client, which
-  re-lists the tools through the proxy (where rug pulls are caught). Unlike
-  stdio mode, Airlock does not re-list on its own.
+- Tokens pass through unchanged. For OAuth, the proxy rewrites the
+  protected resource metadata to its own URL and stands in for the
+  authorization server's authorize and token endpoints, rewriting the
+  `resource` parameter back to the upstream URL so tokens are issued for the
+  real server (see `airlock/transport/oauth.py`). This is tested against a
+  scripted client and authorization server that follow the MCP authorization
+  spec, not yet against a hosted provider. Servers that skip resource
+  metadata and rely on the client's own configuration are not bridged.
+- A `notifications/tools/list_changed` makes Airlock re-list the tools itself
+  (with the client's headers), so a rug pull is quarantined at once; the
+  notification is then passed on to the client.
 - Every request through one `airlock serve` process shares one engine
   session (taint is tracked across all its servers), except legacy clients
   that send `Mcp-Session-Id`, which get one session each.
