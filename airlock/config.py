@@ -73,6 +73,10 @@ class TaintConfig(BaseModel):
     ttl_seconds: float = Field(default=3600.0, ge=0, description="0 disables expiry.")
     min_token_length: int = Field(default=16, ge=8)
     match_domains: bool = True
+    shared: bool = Field(
+        default=True,
+        description="Share taint between the wrap/serve processes of one MCP client.",
+    )
 
 
 class ApprovalConfig(BaseModel):

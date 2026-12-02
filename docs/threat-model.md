@@ -59,7 +59,7 @@ custom ciphers, attacks phrased in ways
 the rules and classifier have not seen, misuse that stays inside one tool
 (command injection inside a server), excessive tool permissions unless a
 policy rule covers them, traffic that bypasses Airlock, and taint across
-separately wrapped servers.
+different MCP clients.
 
 ## Data handling
 

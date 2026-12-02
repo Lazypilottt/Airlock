@@ -156,10 +156,14 @@ class Engine:
         self.telemetry: Any | None = None
         # airlock.registry.autolabel.AutoLabeler when auto_label is enabled.
         self.autolabeler: Any | None = None
+        # Taint shared with the client's other Airlock processes (wrap/serve).
+        self.shared_taint: Any | None = None
 
     def note_client(self, server_id: str, client: str) -> None:
         """Record that MCP client ``client`` uses ``server_id`` (shared across processes)."""
         self.registry.record_client_server(client, server_id)
+        if self.shared_taint is not None:
+            self.shared_taint.scope = client
 
     async def report_trifecta(self, client: str) -> Trifecta | None:
         """Check ``client``'s whole toolset for the lethal trifecta.
@@ -671,6 +675,8 @@ class Engine:
 
     async def close(self) -> None:
         """Flush and cleanly close engine resources and audit store."""
+        if self.shared_taint is not None:
+            self.shared_taint.close()
         if self.audit_store:
             await self.audit_store.close()
 

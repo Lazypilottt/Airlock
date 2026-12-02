@@ -67,7 +67,7 @@ def proxy_engine(cfg: AirlockConfig, mode: Mode | None = None) -> Engine:
     """The engine `airlock wrap` and `airlock serve` run: the default factory, plus `--mode`."""
     if mode is not None:
         cfg = cfg.model_copy(update={"mode": mode.value})
-    engine = build_engine(cfg)
+    engine = build_engine(cfg, shared_taint=True)
     if mode is not None:
         engine.mode_override = mode.value
     return engine

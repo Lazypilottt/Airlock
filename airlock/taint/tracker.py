@@ -17,6 +17,7 @@ from airlock.models import Decision, ToolCall, ToolResult, Verdict
 from airlock.registry.labels import ArgRole, Label, ToolLabels
 from airlock.taint.extract import ExtractedValue, extract_values
 from airlock.taint.normalize import Family, compact_key, normalize_domain, text_key
+from airlock.taint.shared import SHARED_CALL_INDEX, SharedTaint
 from airlock.taint.table import TaintEntry, TaintLabel, TaintMatch, TaintTable
 
 if TYPE_CHECKING:
@@ -199,10 +200,13 @@ class TaintRecordCheck:
 
     name = "taint_record"
 
-    def __init__(self, config: AirlockConfig, labels_for: LabelLookup) -> None:
+    def __init__(
+        self, config: AirlockConfig, labels_for: LabelLookup, shared: SharedTaint | None = None
+    ) -> None:
         self.config = config
         self.labels_for = labels_for
         self.trusted = TrustedValues(config.trusted_values)
+        self.shared = shared
 
     async def check(self, result: ToolResult, session: Session) -> Decision:
         labels = self.labels_for(result.server_id, result.tool_name)
@@ -222,6 +226,7 @@ class TaintRecordCheck:
 
         table = session.taint
         recorded = 0
+        added: list[TaintEntry] = []
         for raw in strings:
             text = normalize(raw).text
             for value in extract_values(text, self.config.taint.min_token_length):
@@ -230,7 +235,7 @@ class TaintRecordCheck:
                 if session.trusted.covers(value.family, value.key, value.kind):
                     continue
                 snippet = _snippet(text, value)
-                table.add(
+                entry = table.add(
                     key=value.key,
                     family=value.family,
                     kind=value.kind,
@@ -241,9 +246,14 @@ class TaintRecordCheck:
                     call_index=session.call_count,
                     snippet=mask_secrets(snippet) if label == "untrusted" else "",
                 )
+                added.append(entry)
                 recorded += 1
-                self._add_compact(table, value, label, result, session)
+                compact_entry = self._add_compact(table, value, label, result, session)
+                if compact_entry is not None:
+                    added.append(compact_entry)
         table.commit()
+        if self.shared is not None and added:
+            self.shared.publish(added)
         if derived is not None:
             recorded += self._record_ids(strings, result, label, session)
         return Decision(verdict=Verdict.ALLOW, scores={"taint.recorded": float(recorded)})
@@ -255,14 +265,14 @@ class TaintRecordCheck:
         label: TaintLabel,
         result: ToolResult,
         session: Session,
-    ) -> None:
+    ) -> TaintEntry | None:
         """Also key long tokens without separators, so `sk-live 9fQ2...` still matches."""
         if value.kind not in {"token", "api_key"}:
-            return
+            return None
         key = compact_key(value.value)
         if len(key) < self.config.taint.min_token_length:
-            return
-        table.add(
+            return None
+        return table.add(
             key=key,
             family="compact",
             kind=value.kind,
@@ -310,10 +320,13 @@ class TaintCheck:
 
     name = "taint"
 
-    def __init__(self, config: AirlockConfig, labels_for: LabelLookup) -> None:
+    def __init__(
+        self, config: AirlockConfig, labels_for: LabelLookup, shared: SharedTaint | None = None
+    ) -> None:
         self.config = config
         self.labels_for = labels_for
         self.trusted = TrustedValues(config.trusted_values)
+        self.shared = shared
 
     def scan(self, call: ToolCall, session: Session) -> list[TaintHit]:
         """Return taint hits in a call's arguments, ignoring trusted values.
@@ -324,6 +337,9 @@ class TaintCheck:
         """
         labels = self.labels_for(call.server_id, call.tool_name)
         table = session.taint
+        if self.shared is not None:
+            # Values tainted by the client's other Airlock processes.
+            self.shared.pull(table, session.state)
         derived = session.state.get(_STATE_DERIVED_IDS)
         if not len(table) and not derived:
             return []
@@ -379,9 +395,13 @@ class TaintCheck:
                 f"{entry.source} for a call that carried {entry.label} data "
                 f"{_calls_ago(session.call_count, entry.call_index)}"
             )
+        if entry.call_index == SHARED_CALL_INDEX:
+            when = "(read through another Airlock process of this client)"
+        else:
+            when = _calls_ago(session.call_count, entry.call_index)
         return (
             f"argument `{hit.arg_path}` contains {display_value(entry)}{encoded}, "
-            f"which came from {entry.source} {_calls_ago(session.call_count, entry.call_index)}"
+            f"which came from {entry.source} {when}"
         )
 
     async def check(self, call: ToolCall, session: Session) -> Decision:

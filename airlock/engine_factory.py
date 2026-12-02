@@ -18,6 +18,7 @@ from airlock.engine import Engine, PolicyProvider
 from airlock.honeytokens.check import HoneytokenCheck
 from airlock.honeytokens.store import WatchedHoneytokens, store_path
 from airlock.policy.loader import PolicySource, default_policy_path
+from airlock.taint.shared import SharedTaint, shared_taint_path
 from airlock.taint.tracker import TaintCheck, TaintRecordCheck
 
 
@@ -97,6 +98,7 @@ def build_engine(
     approver: Approver | None = None,
     extra_tool_call_checks: Sequence[Any] = (),
     extra_tool_result_checks: Sequence[Any] = (),
+    shared_taint: bool = False,
     **engine_kwargs: Any,
 ) -> Engine:
     """Build an engine with Airlock's default checks.
@@ -113,6 +115,9 @@ def build_engine(
         approver: Who answers ASK verdicts; defaults to the terminal.
         extra_tool_call_checks: Additional call checks, run after the defaults.
         extra_tool_result_checks: Additional result checks, run after the defaults.
+        shared_taint: Share taint with the client's other Airlock processes
+            through ``data_dir/taint.db`` (``airlock wrap`` and ``serve``; off
+            for the SDK and the benchmark, and when ``taint.shared`` is false).
         **engine_kwargs: Passed to :class:`Engine` (``audit_store``, ``registry``,
             ``label_resolver``, ``description_checks``...).
     """
@@ -137,9 +142,17 @@ def build_engine(
             HoneytokenCheck(WatchedHoneytokens(store_path(cfg.data_dir)), engine.audit_store)
         )
     if flow and cfg.taint.enabled:
+        shared = None
+        if shared_taint and cfg.taint.shared:
+            shared = SharedTaint(
+                shared_taint_path(cfg.data_dir),
+                ttl_seconds=cfg.taint.ttl_seconds,
+                max_rows=4 * cfg.taint.max_entries,
+            )
+            engine.shared_taint = shared
         # Record before any detector rewrites the result: taint the original text.
-        engine.add_tool_result_check(TaintRecordCheck(cfg, engine.labels_for))
-        engine.add_tool_call_check(TaintCheck(cfg, engine.labels_for))
+        engine.add_tool_result_check(TaintRecordCheck(cfg, engine.labels_for, shared))
+        engine.add_tool_call_check(TaintCheck(cfg, engine.labels_for, shared))
     if detectors:
         engine.add_tool_result_check(CascadeResultCheck(cfg))
     from airlock.registry.autolabel import LabelStore

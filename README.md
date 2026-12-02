@@ -84,7 +84,8 @@ Airlock does **not** catch:
 - harm done inside a single tool (command injection in a server, a tool with
   more permissions than it needs) unless a policy rule covers it;
 - secrets read through a tool nobody labelled as a secret source;
-- tainted data moving between separately wrapped stdio servers;
+- tainted data moving from one MCP client to another (servers of the same
+  client share taint);
 - anything that does not go through it.
 
 The full list, with the reasons, is in
@@ -271,6 +272,12 @@ which MCP client it serves (the `clientInfo.name` from `initialize`) in the
 shared registry, so the check covers all of that client's servers. When all
 three legs are present, Airlock warns on stderr, naming the tools on each leg,
 and `airlock tools list` shows the warning.
+
+The same client name scopes **shared taint**: values read through one wrapped
+server (a file, a web page) are checked when the agent sends them through
+another wrapped server of that client. They are kept in `data_dir/taint.db`
+(owner-only, expiring with `taint.ttl_seconds`); set `taint.shared: false` to
+keep taint per process.
 
 ### Optional Prompt Guard 2 classifier
 

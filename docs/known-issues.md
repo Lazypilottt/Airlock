@@ -13,9 +13,22 @@ With a policy loaded, taint hits, detector scores and quarantine status only
 become verdicts through rules. A custom policy that leaves out one of the
 default rules removes that protection; `airlock policy check` warns about it.
 
-Each `airlock wrap` process keeps its own taint table, so a value read through
-one wrapped server and sent through a different wrapped server is not caught.
-Flows within a single server are caught.
+## Shared taint between wrapped servers
+
+Each `airlock wrap` process sees one server. They share tainted values through
+`data_dir/taint.db`, scoped by the client name from `initialize`, so a value
+read through one server and sent through another is caught when both serve the
+same client:
+
+- The file holds the tainted values, secrets included, until they expire
+  (`taint.ttl_seconds`). It is created with owner-only permissions in the data
+  directory, next to the honeytokens; `taint.shared: false` turns it off.
+- Ids returned for tainted data (derived taint) stay per process.
+- A process imports the others' values when it scans a call, so a value is
+  shared once the result that carried it has been recorded.
+- Two different clients (by `clientInfo.name`) do not share; two running
+  copies of the same client do. The SDK and the benchmark never share.
+- If the file cannot be used, Airlock warns once and keeps per-process taint.
 
 ## Resource limits
 
@@ -160,9 +173,8 @@ data). These are not:
   returned for a call that carried tainted data, and only matches when an
   argument is exactly that id. A file name, path or URL to the written data
   is not followed.
-- **Taint across separately wrapped servers.** Each `airlock wrap` process has
-  its own taint table (see the Task 11 open question); one `airlock serve`
-  shares one table across all its remote servers.
+- **Taint across clients.** Wrapped servers of one client share taint (see
+  above); a value read in one client and sent from another is not caught.
 - **Labels decide what is checked.** A tool that reads secrets but is not
   labelled `source_secret` (by a pack, the name heuristic or your config)
   taints nothing.
