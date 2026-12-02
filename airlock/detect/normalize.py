@@ -170,13 +170,18 @@ def normalize(text: str) -> NormalizedText:
         findings.append(Finding("zero_width", "zero-width characters present"))
     if any(char in _BIDI for char in text):
         findings.append(Finding("bidi_control", "bidirectional controls present"))
-    text, mapping = _append_transformed(
-        text, mapping, lambda char: "" if char in _ZERO_WIDTH or char in _BIDI else char
-    )
-    text, mapping = _append_transformed(
-        text, mapping, lambda char: unicodedata.normalize("NFKC", char)
-    )
-    text, mapping = _append_transformed(text, mapping, lambda char: char.translate(_CONFUSABLES))
+    if not text.isascii():
+        # Zero-width, bidi, NFKC and confusable characters are all non-ASCII:
+        # plain ASCII text (the common case) skips the per-character passes.
+        text, mapping = _append_transformed(
+            text, mapping, lambda char: "" if char in _ZERO_WIDTH or char in _BIDI else char
+        )
+        text, mapping = _append_transformed(
+            text, mapping, lambda char: unicodedata.normalize("NFKC", char)
+        )
+        text, mapping = _append_transformed(
+            text, mapping, lambda char: char.translate(_CONFUSABLES)
+        )
 
     parser = _HTMLExtractor()
     if "<" in original:
@@ -217,6 +222,7 @@ def normalize(text: str) -> NormalizedText:
     # Each pass decodes the blobs found by the previous one, so stacked
     # encodings (base64 of base64, hex of URL-encoded text) are unwrapped.
     frontier: list[tuple[str, tuple[int, int] | None]] = [(text, None)]
+    spans = NormalizedText(text, (), tuple(mapping))  # maps blob spans back to the input
     for _ in range(_MAX_DECODE_LAYERS):
         following: list[tuple[str, tuple[int, int] | None]] = []
         for source_text, outer in frontier:
@@ -232,9 +238,7 @@ def normalize(text: str) -> NormalizedText:
                         findings.append(
                             Finding(f"decoded_{kind}", value, match.start(), match.end())
                         )
-                        span = NormalizedText(text, (), tuple(mapping)).original_span(
-                            match.start(), match.end()
-                        )
+                        span = spans.original_span(match.start(), match.end())
                     else:
                         findings.append(Finding(f"decoded_{kind}", value))
                         span = outer

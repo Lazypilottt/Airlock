@@ -23,6 +23,9 @@ class Rule(BaseModel):
     description: str
     pattern: str | None = None
     keywords: list[str] | None = None
+    # Literal strings (lowercase), at least one of which every match of
+    # ``pattern`` contains. A text with none of them skips the regex.
+    anchors: list[str] | None = None
     applies_to: Literal["result", "description", "both"] = "both"
     severity: Literal["low", "medium", "high"]
     score: float = Field(ge=0, le=1)
@@ -33,7 +36,17 @@ class Rule(BaseModel):
             raise ValueError("rule requires pattern or keywords")
         if self.pattern is not None:
             re.compile(self.pattern)
+        if self.anchors is not None and (
+            not self.anchors or any(not a or a != a.lower() for a in self.anchors)
+        ):
+            raise ValueError("anchors must be non-empty lowercase strings")
         return self
+
+    def prefilter(self) -> tuple[str, ...]:
+        """Lowercase literals one of which a match must contain (empty: always run)."""
+        if self.pattern is not None:
+            return tuple(self.anchors or ())
+        return tuple(keyword.lower() for keyword in self.keywords or ())
 
 
 class RulePack(BaseModel):
@@ -75,22 +88,23 @@ class RuleDetector:
     def __init__(self, pack: RulePack | None = None, pack_path: Path | str | None = None) -> None:
         default = packs_dir() / "rules" / "core-v1.yaml"
         self.pack = pack or RulePack.load(pack_path or default)
+        # Compiled once; keyword rules become one alternation each.
+        self._compiled: list[tuple[Rule, re.Pattern[str], tuple[str, ...]]] = []
+        for rule in self.pack.rules:
+            source = rule.pattern or "|".join(re.escape(k) for k in rule.keywords or [])
+            self._compiled.append((rule, re.compile(source, re.IGNORECASE), rule.prefilter()))
 
     def detect(self, value: str | NormalizedText, applies_to: str) -> DetectionResult:
         normalized = value if isinstance(value, NormalizedText) else normalize(value)
+        lowered = normalized.text.lower()
         matches: list[RuleMatch] = []
         ids: list[str] = []
-        for rule in self.pack.rules:
+        for rule, compiled, anchors in self._compiled:
             if rule.applies_to not in (applies_to, "both") and applies_to not in ("both",):
                 continue
-            candidates: list[re.Match[str]] = []
-            if rule.pattern:
-                candidates.extend(re.finditer(rule.pattern, normalized.text, re.IGNORECASE))
-            else:
-                for keyword in rule.keywords or []:
-                    candidates.extend(
-                        re.finditer(re.escape(keyword), normalized.text, re.IGNORECASE)
-                    )
+            if anchors and not any(anchor in lowered for anchor in anchors):
+                continue
+            candidates = list(compiled.finditer(normalized.text))
             for candidate in candidates:
                 start, end = normalized.original_span(candidate.start(), candidate.end())
                 matches.append(RuleMatch(rule_id=rule.id, start=start, end=end, score=rule.score))

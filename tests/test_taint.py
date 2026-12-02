@@ -689,3 +689,13 @@ def test_stacked_views_are_bounded() -> None:
     result = views(text)
     assert len(result) <= 128
     assert sum(len(view.text) for view in result) <= 9 * len(text) + 16_384
+
+
+def test_compact_translate_table_matches_the_regex() -> None:
+    import re
+    import sys
+
+    from airlock.taint import normalize as n
+
+    every = "".join(chr(i) for i in range(sys.maxunicode + 1) if not 0xD800 <= i <= 0xDFFF)
+    assert n.compact(every) == re.sub(r"[\s().+/\-_:]", "", every)

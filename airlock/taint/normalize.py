@@ -124,9 +124,20 @@ def compact_key(value: str) -> str:
     return _COMPACT_DROP.sub("", clean(value).lower())
 
 
+# The characters _COMPACT_DROP removes, as a translate table (several times
+# faster than the regex on long views); tests check the two agree.
+_COMPACT_TABLE: Final = dict.fromkeys(
+    map(
+        ord,
+        "().+/-_:\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002"
+        "\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000",
+    )
+)
+
+
 def compact(text: str) -> str:
     """Compact form of an already lowercased view, for the ``compact`` family."""
-    return _COMPACT_DROP.sub("", text)
+    return text.translate(_COMPACT_TABLE)
 
 
 @dataclass(frozen=True)

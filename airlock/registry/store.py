@@ -7,6 +7,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -99,18 +100,45 @@ def labels_from_row(row: dict[str, Any]) -> ToolLabels:
     )
 
 
+class _KeptConnection(sqlite3.Connection):
+    """A connection the registry reuses: ``close()`` only ends an open transaction.
+
+    Opening SQLite for every lookup cost about 1 ms per tool call. Uncommitted
+    changes are rolled back on ``close()``, exactly as closing would discard
+    them, so no write lock outlives the method that took it.
+    """
+
+    def close(self) -> None:
+        if self.in_transaction:
+            self.rollback()
+
+    def really_close(self) -> None:
+        super().close()
+
+
 class ToolRegistry:
     """Manages MCP tool definitions, integrity hash pinning, and status lifecycle."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
+        self._local = threading.local()  # one connection per thread
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path))
-        conn.row_factory = sqlite3.Row
+        conn: _KeptConnection | None = getattr(self._local, "conn", None)
+        if conn is None:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(self.db_path), factory=_KeptConnection)
+            conn.row_factory = sqlite3.Row
+            self._local.conn = conn
         return conn
+
+    def close(self) -> None:
+        """Close this thread's connection (others close when their threads end)."""
+        conn: _KeptConnection | None = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.really_close()
+            self._local.conn = None
 
     def _init_db(self) -> None:
         conn = self._get_connection()

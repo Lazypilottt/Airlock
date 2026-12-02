@@ -677,6 +677,7 @@ class Engine:
         """Flush and cleanly close engine resources and audit store."""
         if self.shared_taint is not None:
             self.shared_taint.close()
+        self.registry.close()
         if self.audit_store:
             await self.audit_store.close()
 
