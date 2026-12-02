@@ -74,8 +74,12 @@ with respect to the classifier, not an indication that the result is benign.
 
 ## `airlock init`
 
-- Configs must be plain JSON. A file with comments is reported as invalid and
-  left untouched.
+- Configs with comments or trailing commas (VS Code allows both) are read,
+  but the rewritten file drops them; the backup keeps the original.
+- Claude Code rewrites `~/.claude.json` while it runs; quit it before `init`
+  or `uninstall`, or the change can be overwritten.
+- Claude Code servers added with `--scope project` live in the project's
+  `.mcp.json`; pass it with `--config-path`.
 - `uninstall` restores the most recent backup, so edits made to the client
   config after `init` are lost (it asks first). Without a backup it unwraps in
   place.

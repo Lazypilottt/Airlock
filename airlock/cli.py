@@ -53,6 +53,9 @@ class Client(StrEnum):
     all = "all"
     claude_desktop = "claude-desktop"
     cursor = "cursor"
+    claude_code = "claude-code"
+    vscode = "vscode"
+    windsurf = "windsurf"
 
 
 class ReportFormat(StrEnum):
@@ -60,7 +63,13 @@ class ReportFormat(StrEnum):
     markdown = "markdown"
 
 
-_APP_TITLES = {"claude-desktop": "Claude Desktop", "cursor": "Cursor"}
+_APP_TITLES = {
+    "claude-desktop": "Claude Desktop",
+    "cursor": "Cursor",
+    "claude-code": "Claude Code",
+    "vscode": "VS Code",
+    "windsurf": "Windsurf",
+}
 
 
 def proxy_engine(cfg: AirlockConfig, mode: Mode | None = None) -> Engine:
@@ -642,7 +651,7 @@ def init(
         typer.Option("--airlock-command", help="Command written into the configs."),
     ] = None,
 ) -> None:
-    """Wrap the MCP servers of Claude Desktop and Cursor with Airlock."""
+    """Wrap the MCP servers of Claude Desktop, Cursor, Claude Code, VS Code and Windsurf."""
     targets = _targets(client, config_path)
     if not targets:
         print(f"No MCP client config found. Looked in: {_looked_in(client)}")
@@ -662,20 +671,20 @@ def init(
         if not config_plan.servers:
             print("  no servers configured")
         for server in config_plan.servers:
-            entry = config_plan.data["mcpServers"][server.name]
+            entry = config_plan.entry(server)
+            url_key = install.url_field(entry) if isinstance(entry, dict) else None
             if server.status == "wrap":
                 original = " ".join([entry["command"], *map(str, entry.get("args", []))])
-                print(f"  wrap  {server.name}: {original}")
-            elif server.status == "remote" and isinstance(entry.get("url"), str):
-                print(f"  remote {server.name}: {entry['url']}")
+                print(f"  wrap  {server.label}: {original}")
+            elif server.status == "remote" and url_key is not None:
+                print(f"  remote {server.label}: {entry[url_key]}")
             else:
-                print(f"  skip  {server.name}: {server.note}")
+                print(f"  skip  {server.label}: {server.note}")
+        if config_plan.had_comments and config_plan.to_wrap:
+            print("  note: this file has comments; they are not kept (the backup has them)")
 
     routable = sum(
-        1
-        for _, plan_ in plans
-        for server in plan_.remote
-        if isinstance(plan_.data["mcpServers"][server.name].get("url"), str)
+        1 for _, plan_ in plans for server in plan_.remote if install.url_field(plan_.entry(server))
     )
     if routable and remote is None:
         if yes:
@@ -719,8 +728,8 @@ def init(
             print(f"Updated {config_plan.path} (backup: {saved})")
         if added:
             install.save_remote_map(data_dir, [*remote_map, *added])
-            for entry in added:
-                print(f"  {entry.name}: {entry.local_url} -> {entry.upstream}")
+            for routed in added:
+                print(f"  {routed.name}: {routed.local_url} -> {routed.upstream}")
             print("Keep `airlock serve` running (no arguments) for the routed remote servers.")
         apps = ", ".join(sorted({label for label, _ in pending}))
         print(f"Restart {apps} to load the wrapped servers. Undo with `airlock uninstall`.")
@@ -770,7 +779,7 @@ def uninstall(
         except install.InstallError as exc:
             sys.stderr.write(f"Error: {exc}\n")
             raise typer.Exit(code=1) from exc
-        names = [server.name for server in config_plan.wrapped + config_plan.proxied]
+        names = [server.label for server in config_plan.wrapped + config_plan.proxied]
         if not names:
             print(f"{label}: nothing wrapped in {path}")
             continue

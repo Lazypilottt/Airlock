@@ -9,8 +9,19 @@ Config locations come from each app's documentation:
 - Cursor (cursor.com/docs/context/mcp): ``~/.cursor/mcp.json`` for every
   project (the home directory on every OS), ``.cursor/mcp.json`` per project
   (pass it with ``--config-path``).
+- Claude Code (code.claude.com/docs/en/mcp): user and local scopes in
+  ``~/.claude.json`` (top-level ``mcpServers`` and ``projects.<path>.mcpServers``),
+  project scope in ``.mcp.json`` at the project root (``--config-path``).
+- VS Code (code.visualstudio.com/docs/copilot/customization/mcp-servers): the
+  user profile's ``mcp.json`` (macOS ``~/Library/Application Support/Code/User``,
+  Windows ``%APPDATA%\\Code\\User``, Linux ``~/.config/Code/User``) and
+  ``.vscode/mcp.json`` per workspace; servers live under ``servers`` and the
+  file may contain comments and trailing commas.
+- Windsurf (docs.windsurf.com, Cascade MCP): ``~/.codeium/windsurf/mcp_config.json``;
+  remote servers use ``serverUrl``.
 
-Both use ``{"mcpServers": {name: {command, args, env} | {url, headers}}}``.
+Servers are ``{name: {command, args, env} | {url | serverUrl, headers}}`` under
+``mcpServers`` (``servers`` for VS Code, also nested as ``mcp.servers``).
 """
 
 from __future__ import annotations
@@ -18,6 +29,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -28,8 +40,10 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-AppName = Literal["claude-desktop", "cursor"]
-APPS: tuple[AppName, ...] = ("claude-desktop", "cursor")
+AppName = Literal["claude-desktop", "cursor", "claude-code", "vscode", "windsurf"]
+APPS: tuple[AppName, ...] = ("claude-desktop", "cursor", "claude-code", "vscode", "windsurf")
+Table = tuple[str, ...]
+DEFAULT_TABLE: Table = ("mcpServers",)
 BACKUP_MARKER = ".airlock-backup-"
 
 
@@ -49,6 +63,18 @@ def config_paths(
     env = os.environ if env is None else env
     if app == "cursor":
         return [home / ".cursor" / "mcp.json"]
+    if app == "claude-code":
+        return [home / ".claude.json"]
+    if app == "windsurf":
+        return [home / ".codeium" / "windsurf" / "mcp_config.json"]
+    if app == "vscode":
+        if platform == "darwin":
+            return [home / "Library" / "Application Support" / "Code" / "User" / "mcp.json"]
+        if platform == "win32":
+            appdata = env.get("APPDATA")
+            base = Path(appdata) if appdata else home / "AppData" / "Roaming"
+            return [base / "Code" / "User" / "mcp.json"]
+        return [home / ".config" / "Code" / "User" / "mcp.json"]
     if platform == "darwin":
         return [home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"]
     if platform == "win32":
@@ -86,6 +112,7 @@ class RemoteEntry:
     name: str
     upstream: str
     port: int
+    table: Table = DEFAULT_TABLE
 
     @property
     def local_url(self) -> str:
@@ -108,7 +135,13 @@ def load_remote_map(data_dir: Path) -> list[RemoteEntry]:
     entries = raw.get("servers", []) if isinstance(raw, dict) else []
     try:
         return [
-            RemoteEntry(str(e["config"]), str(e["name"]), str(e["upstream"]), int(e["port"]))
+            RemoteEntry(
+                str(e["config"]),
+                str(e["name"]),
+                str(e["upstream"]),
+                int(e["port"]),
+                tuple(str(part) for part in e.get("table", DEFAULT_TABLE)),
+            )
             for e in entries
         ]
     except (KeyError, TypeError, ValueError) as exc:
@@ -122,17 +155,62 @@ def save_remote_map(data_dir: Path, entries: list[RemoteEntry]) -> None:
     write_atomic(path, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
 
 
+def url_field(entry: Mapping[str, Any]) -> str | None:
+    """The key holding a remote server's URL (``serverUrl`` in Windsurf), if any."""
+    for key in ("url", "serverUrl"):
+        if isinstance(entry.get(key), str):
+            return key
+    return None
+
+
+def server_tables(data: Mapping[str, Any]) -> list[Table]:
+    """Where servers are listed in a config, as key paths into ``data``."""
+    tables: list[Table] = []
+    if isinstance(data.get("mcpServers"), dict):
+        tables.append(DEFAULT_TABLE)
+    if isinstance(data.get("servers"), dict):  # VS Code mcp.json
+        tables.append(("servers",))
+    mcp = data.get("mcp")
+    if isinstance(mcp, dict) and isinstance(mcp.get("servers"), dict):  # VS Code settings
+        tables.append(("mcp", "servers"))
+    projects = data.get("projects")  # Claude Code ~/.claude.json, local scope
+    if isinstance(projects, dict):
+        for project, settings in projects.items():
+            if isinstance(settings, dict) and isinstance(settings.get("mcpServers"), dict):
+                tables.append(("projects", str(project), "mcpServers"))
+    return tables
+
+
+def servers_at(data: dict[str, Any], table: Table) -> dict[str, Any]:
+    node: Any = data
+    for key in table:
+        node = node[key]
+    if not isinstance(node, dict):
+        raise InstallError(f"{'.'.join(table)} must be an object")
+    return node
+
+
 def _proxied_entry(
-    path: Path, name: str, entry: Mapping[str, Any], remote_map: list[RemoteEntry]
+    path: Path,
+    name: str,
+    entry: Mapping[str, Any],
+    remote_map: list[RemoteEntry],
+    table: Table = DEFAULT_TABLE,
 ) -> RemoteEntry | None:
-    url = entry.get("url")
+    key = url_field(entry)
+    url = entry.get(key) if key else None
     if not isinstance(url, str):
         return None
     parts = urlsplit(url)
     if parts.hostname not in {"127.0.0.1", "localhost"}:
         return None
     for known in remote_map:
-        if known.config == str(path) and known.name == name and known.port == parts.port:
+        if (
+            known.config == str(path)
+            and known.name == name
+            and known.table == table
+            and known.port == parts.port
+        ):
             return known
     return None
 
@@ -142,6 +220,14 @@ class ServerPlan:
     name: str
     status: ServerStatus
     note: str = ""
+    table: Table = DEFAULT_TABLE
+
+    @property
+    def label(self) -> str:
+        """The name, plus the project for Claude Code's per-project servers."""
+        if len(self.table) == 3 and self.table[0] == "projects":
+            return f"{self.name} (project {self.table[1]})"
+        return self.name
 
 
 @dataclass
@@ -150,6 +236,11 @@ class ConfigPlan:
     original: bytes
     data: dict[str, Any]
     servers: list[ServerPlan] = field(default_factory=list)
+    had_comments: bool = False
+
+    def entry(self, server: ServerPlan) -> dict[str, Any]:
+        entry: dict[str, Any] = servers_at(self.data, server.table)[server.name]
+        return entry
 
     @property
     def to_wrap(self) -> list[ServerPlan]:
@@ -168,28 +259,69 @@ class ConfigPlan:
         return [server for server in self.servers if server.status == "proxied"]
 
 
-def read_config(path: Path) -> tuple[bytes, dict[str, Any]]:
+_JSONC_STRING = r'"(?:[^"\\]|\\.)*"'
+_JSONC_COMMENT = re.compile(rf"(?P<keep>{_JSONC_STRING})|//[^\n]*|/\*.*?\*/", re.DOTALL)
+_JSONC_COMMA = re.compile(rf"(?P<keep>{_JSONC_STRING})|,(?=\s*[}}\]])")
+
+
+def strip_jsonc(text: str) -> tuple[str, bool]:
+    """Remove ``//`` and ``/* */`` comments and trailing commas outside strings.
+
+    Returns the plain JSON and whether anything was removed. VS Code's
+    ``mcp.json`` allows both; writing the file back drops them (the backup
+    keeps the original).
+    """
+    changed = False
+
+    def replace(match: re.Match[str]) -> str:
+        nonlocal changed
+        if match.group("keep") is not None:
+            return match.group("keep")
+        changed = True
+        # Keep line breaks so error positions still point at the right line.
+        return "\n" * match.group(0).count("\n")
+
+    # Comments first, so a comma followed by a comment is still trailing.
+    text = _JSONC_COMMENT.sub(replace, text)
+    return _JSONC_COMMA.sub(replace, text), changed
+
+
+def read_config(path: Path) -> tuple[bytes, dict[str, Any], bool]:
+    """The file's bytes, its parsed object, and whether it had comments."""
     try:
         raw = path.read_bytes()
     except OSError as exc:
         raise InstallError(f"Cannot read {path}: {exc}") from exc
     if not raw.strip():
-        return raw, {}
+        return raw, {}, False
     try:
-        data = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
         raise InstallError(f"{path} is not valid JSON: {exc}") from exc
+    try:
+        data = json.loads(text)
+        had_comments = False
+    except json.JSONDecodeError:
+        plain, had_comments = strip_jsonc(text)
+        try:
+            data = json.loads(plain)
+        except json.JSONDecodeError as exc:
+            raise InstallError(f"{path} is not valid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise InstallError(f"{path} must contain a JSON object")
-    servers = data.get("mcpServers", {})
-    if not isinstance(servers, dict):
-        raise InstallError(f"{path}: mcpServers must be an object")
-    return raw, data
+    for key in ("mcpServers", "servers"):
+        if key in data and not isinstance(data[key], dict):
+            raise InstallError(f"{path}: {key} must be an object")
+    return raw, data, had_comments
 
 
 def _is_remote(entry: Mapping[str, Any]) -> bool:
     kind = str(entry.get("type", "")).lower()
-    return "url" in entry or kind in {"http", "sse", "streamable-http", "streamablehttp"}
+    return (
+        "url" in entry
+        or "serverUrl" in entry
+        or kind in {"http", "sse", "streamable-http", "streamablehttp"}
+    )
 
 
 def is_wrapped(entry: Mapping[str, Any]) -> bool:
@@ -209,29 +341,35 @@ def is_wrapped(entry: Mapping[str, Any]) -> bool:
 
 def plan(path: Path, remote_map: list[RemoteEntry] | None = None) -> ConfigPlan:
     """What ``init`` would do to one config file."""
-    original, data = read_config(path)
-    result = ConfigPlan(path=path, original=original, data=data)
-    for name, entry in (data.get("mcpServers") or {}).items():
-        if not isinstance(entry, dict):
-            result.servers.append(ServerPlan(name, "invalid", "entry is not an object"))
-        elif (known := _proxied_entry(path, name, entry, remote_map or [])) is not None:
-            note = f"already routed through `airlock serve` (port {known.port})"
-            result.servers.append(ServerPlan(name, "proxied", note))
-        elif _is_remote(entry):
-            if isinstance(entry.get("url"), str):
-                note = "remote HTTP server; can be routed through `airlock serve`"
-            else:
-                note = "remote server without a url"
-            result.servers.append(ServerPlan(name, "remote", note))
-        elif is_wrapped(entry):
-            result.servers.append(ServerPlan(name, "wrapped", "already wrapped"))
-        elif not isinstance(entry.get("command"), str) or not entry["command"].strip():
-            result.servers.append(ServerPlan(name, "invalid", "no command"))
-        elif not isinstance(entry.get("args", []), list):
-            result.servers.append(ServerPlan(name, "invalid", "args is not a list"))
-        else:
-            result.servers.append(ServerPlan(name, "wrap"))
+    original, data, had_comments = read_config(path)
+    result = ConfigPlan(path=path, original=original, data=data, had_comments=had_comments)
+    for table in server_tables(data):
+        for name, entry in servers_at(data, table).items():
+            result.servers.append(_plan_server(path, table, name, entry, remote_map or []))
     return result
+
+
+def _plan_server(
+    path: Path, table: Table, name: str, entry: Any, remote_map: list[RemoteEntry]
+) -> ServerPlan:
+    if not isinstance(entry, dict):
+        return ServerPlan(name, "invalid", "entry is not an object", table)
+    if (known := _proxied_entry(path, name, entry, remote_map, table)) is not None:
+        note = f"already routed through `airlock serve` (port {known.port})"
+        return ServerPlan(name, "proxied", note, table)
+    if _is_remote(entry):
+        if url_field(entry):
+            note = "remote HTTP server; can be routed through `airlock serve`"
+        else:
+            note = "remote server without a url"
+        return ServerPlan(name, "remote", note, table)
+    if is_wrapped(entry):
+        return ServerPlan(name, "wrapped", "already wrapped", table)
+    if not isinstance(entry.get("command"), str) or not entry["command"].strip():
+        return ServerPlan(name, "invalid", "no command", table)
+    if not isinstance(entry.get("args", []), list):
+        return ServerPlan(name, "invalid", "args is not a list", table)
+    return ServerPlan(name, "wrap", "", table)
 
 
 def wrap_entry(
@@ -303,14 +441,15 @@ def proxy_remote(
     added: list[RemoteEntry] = []
     port = FIRST_PROXY_PORT
     for server in config.remote:
-        entry = data["mcpServers"][server.name]
-        if not isinstance(entry.get("url"), str):
+        entry = servers_at(data, server.table)[server.name]
+        key = url_field(entry)
+        if key is None:
             continue
         while port in used:
             port += 1
         used.add(port)
-        remote = RemoteEntry(str(config.path), server.name, entry["url"], port)
-        entry["url"] = remote.local_url
+        remote = RemoteEntry(str(config.path), server.name, entry[key], port, server.table)
+        entry[key] = remote.local_url
         added.append(remote)
     return added
 
@@ -328,13 +467,13 @@ def apply_init(
     servers added to the map; the caller saves the map.
     """
     routing = remote_map is not None and bool(
-        [s for s in config.remote if isinstance(config.data["mcpServers"][s.name].get("url"), str)]
+        [s for s in config.remote if url_field(config.entry(s))]
     )
     if not config.to_wrap and not routing:
         return None, []
     data = copy.deepcopy(config.data)
-    servers = data["mcpServers"]
     for server in config.to_wrap:
+        servers = servers_at(data, server.table)
         servers[server.name] = wrap_entry(server.name, servers[server.name], airlock_command, mode)
     added = proxy_remote(config, data, remote_map) if remote_map is not None else []
     saved = backup(config.path, config.original)
@@ -352,15 +491,17 @@ def apply_unwrap_in_place(
     if not config.wrapped and not config.proxied:
         return []
     data = copy.deepcopy(config.data)
-    servers = data["mcpServers"]
     for server in config.wrapped:
+        servers = servers_at(data, server.table)
         servers[server.name] = unwrap_entry(servers[server.name])
     for server in config.proxied:
-        known = _proxied_entry(config.path, server.name, servers[server.name], remote_map or [])
-        if known is not None:
-            servers[server.name]["url"] = known.upstream
+        entry = servers_at(data, server.table)[server.name]
+        known = _proxied_entry(config.path, server.name, entry, remote_map or [], server.table)
+        key = url_field(entry)
+        if known is not None and key is not None:
+            entry[key] = known.upstream
     write_atomic(config.path, _dump(data, config.original))
-    return [server.name for server in config.wrapped + config.proxied]
+    return [server.label for server in config.wrapped + config.proxied]
 
 
 def restore(path: Path, saved: Path) -> None:

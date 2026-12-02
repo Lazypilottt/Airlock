@@ -446,3 +446,126 @@ async def test_e2e_wrap_shadow_mode_lets_calls_through_and_reports_them(tmp_path
     result = _run("report", "-c", str(config))
     assert "Shadow mode, would have been stopped: 1" in result.output
     assert "ASK    fake.send_email" in result.output
+
+
+# ---------------------------------------------------------------------------
+# Claude Code, VS Code, Windsurf
+# ---------------------------------------------------------------------------
+
+
+def test_new_client_config_locations(tmp_path: Path) -> None:
+    home = tmp_path / "u"
+    paths = install.config_paths
+    assert paths("claude-code", "darwin", home, {}) == [home / ".claude.json"]
+    assert paths("windsurf", "linux", home, {}) == [
+        home / ".codeium" / "windsurf" / "mcp_config.json"
+    ]
+    assert paths("vscode", "darwin", home, {}) == [
+        home / "Library" / "Application Support" / "Code" / "User" / "mcp.json"
+    ]
+    assert paths("vscode", "linux", home, {}) == [home / ".config" / "Code" / "User" / "mcp.json"]
+    appdata = tmp_path / "Roaming"
+    assert paths("vscode", "win32", home, {"APPDATA": str(appdata)}) == [
+        appdata / "Code" / "User" / "mcp.json"
+    ]
+
+
+def test_claude_code_user_and_project_servers(home: Path) -> None:
+    path = install.config_paths("claude-code", home=home)[0]
+    config = {
+        "numStartups": 12,
+        "mcpServers": {"fetch": {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch"]}},
+        "projects": {
+            "/work/app": {
+                "allowedTools": [],
+                "mcpServers": {
+                    "fetch": {"command": "npx", "args": ["-y", "fetch-server"]},
+                    "docs": {"type": "http", "url": "https://docs.example/mcp"},
+                },
+            },
+            "/work/empty": {"allowedTools": []},
+        },
+    }
+    path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    result = _run("init", "--client", "claude-code", "--yes", "--airlock-command", AIRLOCK)
+    assert result.exit_code == 0, result.output
+    assert "fetch (project /work/app)" in result.output
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["numStartups"] == 12 and data["projects"]["/work/empty"] == {"allowedTools": []}
+    user = data["mcpServers"]["fetch"]
+    project = data["projects"]["/work/app"]["mcpServers"]
+    assert user["command"] == AIRLOCK and user["type"] == "stdio"
+    assert user["args"][-2:] == ["uvx", "mcp-server-fetch"]
+    assert project["fetch"]["command"] == AIRLOCK
+    assert project["docs"] == {"type": "http", "url": "https://docs.example/mcp"}
+    result = _run("uninstall", "--client", "claude-code", "--yes")
+    assert result.exit_code == 0, result.output
+    assert json.loads(path.read_text(encoding="utf-8")) == config
+
+
+VSCODE_CONFIG = """{
+  // Servers for Copilot agent mode
+  "inputs": [{"type": "promptString", "id": "token", "password": true}],
+  "servers": {
+    "github": {"type": "http", "url": "https://api.githubcopilot.com/mcp/"},
+    /* local tools */
+    "files": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "${workspaceFolder}"],
+      "env": {"TOKEN": "${input:token}"},  // trailing comma next
+    },
+  },
+}
+"""
+
+
+def test_vscode_mcp_json_with_comments(home: Path) -> None:
+    path = install.config_paths("vscode", home=home)[0]
+    path.parent.mkdir(parents=True)
+    path.write_text(VSCODE_CONFIG, encoding="utf-8")
+    result = _run("init", "--client", "vscode", "--yes", "--airlock-command", AIRLOCK)
+    assert result.exit_code == 0, result.output
+    assert "comments; they are not kept" in result.output
+    data = json.loads(path.read_text(encoding="utf-8"))
+    files = data["servers"]["files"]
+    assert files["command"] == AIRLOCK and files["type"] == "stdio"
+    assert files["env"] == {"TOKEN": "${input:token}"}
+    assert data["servers"]["github"]["url"] == "https://api.githubcopilot.com/mcp/"
+    assert data["inputs"][0]["id"] == "token"
+    backup = install.latest_backup(path)
+    assert backup is not None and backup.read_text(encoding="utf-8") == VSCODE_CONFIG
+
+
+def test_strip_jsonc_leaves_strings_alone() -> None:
+    text = '{"url": "https://a.example//x", "note": "/* not a comment */", "a": [1,],}'
+    plain, changed = install.strip_jsonc(text)
+    assert changed
+    assert json.loads(plain) == {
+        "url": "https://a.example//x",
+        "note": "/* not a comment */",
+        "a": [1],
+    }
+    assert install.strip_jsonc('{"a": "b\\\\"}') == ('{"a": "b\\\\"}', False)
+
+
+def test_windsurf_server_url_is_routed_and_restored(home: Path) -> None:
+    path = install.config_paths("windsurf", home=home)[0]
+    path.parent.mkdir(parents=True)
+    config = {
+        "mcpServers": {
+            "remote": {"serverUrl": "https://r.example/mcp"},
+            "local": {"command": "node", "args": ["server.js"]},
+        }
+    }
+    path.write_text(json.dumps(config), encoding="utf-8")
+    result = _run("init", "--client", "windsurf", "--yes", "--remote", "--airlock-command", AIRLOCK)
+    assert result.exit_code == 0, result.output
+    servers = _servers(path)
+    assert servers["local"]["command"] == AIRLOCK
+    assert servers["remote"]["serverUrl"].startswith("http://127.0.0.1:")
+    assert "url" not in servers["remote"]
+    plan = install.plan(path, install.load_remote_map(home / ".config" / "airlock"))
+    assert {s.name: s.status for s in plan.servers} == {"remote": "proxied", "local": "wrapped"}
+    install.apply_unwrap_in_place(plan, install.load_remote_map(home / ".config" / "airlock"))
+    assert _servers(path) == config["mcpServers"]

@@ -143,7 +143,8 @@ configuration file.
 
 ### Set up your MCP clients
 
-`airlock init` finds the Claude Desktop and Cursor MCP configs, lists the
+`airlock init` finds the MCP configs of Claude Desktop, Cursor, Claude Code,
+VS Code and Windsurf, lists the
 servers it will wrap, asks, writes a timestamped backup next to each file and
 rewrites every local (stdio) server to run through `airlock wrap`, keeping its
 `env`. Remote HTTP servers are listed and skipped. Running it again changes
@@ -151,9 +152,10 @@ nothing. It also offers a commented starter config at
 `~/.config/airlock/airlock.yaml` (never over an existing one).
 
 ```bash
-uv run airlock init                           # both apps, asks first
+uv run airlock init                           # every app found, asks first
+uv run airlock init --client claude-code      # one app
 uv run airlock init --mode shadow             # log only for a trial period
-uv run airlock init --config-path .cursor/mcp.json
+uv run airlock init --config-path .cursor/mcp.json   # or .mcp.json, .vscode/mcp.json
 uv run airlock uninstall                      # restore the backup (or unwrap in place)
 ```
 
@@ -161,7 +163,13 @@ Config locations: Claude Desktop uses
 `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS),
 `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or
 `~/.config/Claude/claude_desktop_config.json` (Linux); Cursor uses
-`~/.cursor/mcp.json`. Restart the app after `init` or `uninstall`.
+`~/.cursor/mcp.json`; Claude Code `~/.claude.json` (user servers and each
+project's local servers; quit Claude Code first, as it rewrites that file);
+VS Code the user profile's `mcp.json` (`~/Library/Application Support/Code/User/`,
+`%APPDATA%\Code\User\` or `~/.config/Code/User/`); Windsurf
+`~/.codeium/windsurf/mcp_config.json`. Project files (`.mcp.json`,
+`.vscode/mcp.json`, `.cursor/mcp.json`) go through `--config-path`. Restart
+the app after `init` or `uninstall`.
 
 ### Remote (HTTP) servers
 
