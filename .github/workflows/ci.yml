@@ -12,6 +12,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Windows is new and not yet verified; its failures are reported, not blocking.
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -43,7 +44,9 @@ jobs:
         run: uv run --python ${{ matrix.python }} mypy airlock
 
       - name: Run Pytest
-        run: uv run --python ${{ matrix.python }} pytest
+        # Verbose on Windows, so a hanging test is named in the log.
+        run: uv run --python ${{ matrix.python }} pytest ${{ matrix.os == 'windows-latest' && '-v' || '' }}
+        timeout-minutes: 15
 
       - name: Red-team report card (scripted agent, no network)
         run: uv run --python ${{ matrix.python }} airlock attack --sdk
