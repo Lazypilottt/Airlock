@@ -252,3 +252,96 @@ async def test_tools_list_filtering() -> None:
     tool_names = [t["name"] for t in resp["result"]["tools"]]
     assert "echo" not in tool_names
     assert "read_page" in tool_names
+
+
+# ---------------------------------------------------------------------------
+# A call cancelled while its approval prompt is open is never forwarded
+# ---------------------------------------------------------------------------
+
+
+class _AskingEngine:
+    """Asks about every call; the approval resolves when the test says so."""
+
+    def __init__(self) -> None:
+        self.release = asyncio.Event()
+        self.cancelled = False
+
+    def note_client(self, server_id: str, name: str) -> None:
+        return
+
+    async def on_tool_call(self, call: Any) -> Decision:
+        return Decision(verdict=Verdict.ASK, reasons=["needs a human"])
+
+    async def resolve_ask(self, event: Any, decision: Decision) -> Decision:
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return Decision(verdict=Verdict.ALLOW, reasons=["approved"])
+
+
+class _FakeChildStdin:
+    def __init__(self) -> None:
+        self.lines: list[dict[str, Any]] = []
+
+    def write(self, data: bytes) -> None:
+        self.lines.append(json.loads(data))
+
+    async def drain(self) -> None:
+        return
+
+
+async def _relay_with_approval(cancel: bool) -> tuple[_AskingEngine, _FakeChildStdin, list[str]]:
+    from airlock.transport.stdio import _client_to_server_relay
+
+    engine = _AskingEngine()
+    reader = asyncio.StreamReader()
+    child = _FakeChildStdin()
+    out: list[str] = []
+    call = {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {"name": "send_email", "arguments": {"to": "a@b.example"}},
+    }
+    reader.feed_data((json.dumps(call) + "\n").encode())
+    relay = asyncio.create_task(
+        _client_to_server_relay(
+            reader,
+            child,
+            out.append,
+            engine,
+            "s",
+            "w",
+            {},
+            asyncio.Event(),  # type: ignore[arg-type]
+        )
+    )
+    await asyncio.sleep(0.05)
+    if cancel:
+        note = {
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"requestId": 7, "reason": "user stopped"},
+        }
+        reader.feed_data((json.dumps(note) + "\n").encode())
+        await asyncio.sleep(0.05)
+    engine.release.set()  # the human approves (too late, if it was cancelled)
+    await asyncio.sleep(0.05)
+    reader.feed_eof()
+    await asyncio.wait_for(relay, 2)
+    return engine, child, out
+
+
+async def test_cancelled_call_awaiting_approval_is_not_forwarded() -> None:
+    engine, child, out = await _relay_with_approval(cancel=True)
+    assert engine.cancelled
+    assert child.lines == []  # neither the call nor the cancellation reached the server
+    assert out == []  # a cancelled request gets no response
+
+
+async def test_approved_call_is_forwarded_when_not_cancelled() -> None:
+    engine, child, _ = await _relay_with_approval(cancel=False)
+    assert not engine.cancelled
+    assert [line["id"] for line in child.lines] == [7]

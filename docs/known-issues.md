@@ -118,8 +118,6 @@ with respect to the classifier, not an indication that the result is benign.
   single key when the terminal is in raw mode, but the client may consume the
   keystroke first.
 - The Windows console path is implemented but untested.
-- A call cancelled by the client while its approval prompt is open is still
-  forwarded if you then approve it.
 
 ## Benchmark
 

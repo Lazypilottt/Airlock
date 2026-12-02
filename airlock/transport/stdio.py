@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import os
@@ -190,7 +191,7 @@ async def _client_to_server_relay(
     A call that needs approval waits in its own task, so other requests (and
     cancellations, pings) keep flowing while the human decides.
     """
-    approvals: set[asyncio.Task[None]] = set()
+    approvals: dict[Any, asyncio.Task[None]] = {}
     try:
         await _client_loop(
             stdin_reader,
@@ -205,8 +206,39 @@ async def _client_to_server_relay(
             client if client is not None else _ClientState(),
         )
     finally:
-        for task in approvals:
+        for task in list(approvals.values()):
             task.cancel()
+
+
+def _forget_approval(
+    approvals: dict[Any, asyncio.Task[None]], key: Any, done: asyncio.Task[None]
+) -> None:
+    if approvals.get(key) is done:
+        del approvals[key]
+
+
+def _cancel_pending_approval(
+    msg: dict[str, Any],
+    approvals: dict[Any, asyncio.Task[None]],
+    pending_requests: dict[Any, dict[str, Any]],
+) -> bool:
+    """Handle ``notifications/cancelled`` for a call still waiting on a human.
+
+    The call was never sent to the server, so the approval is withdrawn, the
+    request is forgotten and nothing is forwarded (the spec says a cancelled
+    request gets no response). Returns True when the notification was consumed.
+    """
+    params = msg.get("params")
+    request_id = params.get("requestId") if isinstance(params, dict) else None
+    if not _valid_request_id(request_id) or request_id is None:
+        return False
+    task = approvals.pop(request_id, None)
+    if task is None:
+        return False
+    task.cancel()
+    pending_requests.pop(request_id, None)
+    _log_warning(f"Call {request_id!r} was cancelled by the client while awaiting approval")
+    return True
 
 
 async def _client_loop(
@@ -218,7 +250,7 @@ async def _client_loop(
     server_id: str,
     pending_requests: dict[Any, dict[str, Any]],
     stop_event: asyncio.Event,
-    approvals: set[asyncio.Task[None]],
+    approvals: dict[Any, asyncio.Task[None]],
     client: _ClientState,
 ) -> None:
     while not stop_event.is_set():
@@ -261,6 +293,11 @@ async def _client_loop(
 
         if method == "initialize" or client.name is None:
             _note_client(engine, server_id, client, msg.get("params"))
+
+        if method == "notifications/cancelled" and _cancel_pending_approval(
+            msg, approvals, pending_requests
+        ):
+            continue
 
         if method == "tools/call":
             params = msg.get("params")
@@ -316,8 +353,9 @@ async def _client_loop(
                         engine, call, decision, line, child_stdin, write_stdout, pending_requests
                     )
                 )
-                approvals.add(task)
-                task.add_done_callback(approvals.discard)
+                key: Any = msg_id if msg_id is not None else object()
+                approvals[key] = task
+                task.add_done_callback(functools.partial(_forget_approval, approvals, key))
                 continue
 
             elif decision.verdict == Verdict.REDACT:

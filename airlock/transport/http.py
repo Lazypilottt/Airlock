@@ -21,6 +21,7 @@ holding the response waits for inspection.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import sys
@@ -167,6 +168,9 @@ class HttpProxy:
             timeout=httpx2.Timeout(30.0, read=None), follow_redirects=False
         )
         self._clients_noted: set[str] = set()
+        # Calls waiting for a human, by (session, request id), so a client's
+        # notifications/cancelled can withdraw them before they are forwarded.
+        self._approvals: dict[tuple[str, Any], asyncio.Task[Decision]] = {}
         parts = urlsplit(upstream)
         self._upstream_path = parts.path or "/"
         self._upstream_origin = (parts.scheme, parts.netloc)
@@ -286,6 +290,8 @@ class HttpProxy:
             )
         self._note_client(msg)
         method = msg.get("method")
+        if method == "notifications/cancelled" and self._cancel_approval(request, msg):
+            return Response(status_code=202)
         if method == "tools/call" and "id" in msg:
             return await self._tools_call(request, target, headers, msg)
         if method == "tools/list" and "id" in msg:
@@ -322,6 +328,37 @@ class HttpProxy:
             status_code=502,
         )
 
+    def _cancel_approval(self, request: Request, msg: Mapping[str, Any]) -> bool:
+        """Withdraw a call that is still waiting for approval; True if one was."""
+        params = msg.get("params")
+        request_id = params.get("requestId") if isinstance(params, Mapping) else None
+        if not isinstance(request_id, (str, int)) or isinstance(request_id, bool):
+            return False
+        task = self._approvals.pop((self._session(request), request_id), None)
+        if task is None:
+            return False
+        task.cancel()
+        _warn(f"Call {request_id!r} was cancelled by the client while awaiting approval")
+        return True
+
+    async def _await_approval(self, call: ToolCall, decision: Decision) -> Decision:
+        key = (call.session_id, call.request_id)
+        task = asyncio.ensure_future(self.engine.resolve_ask(call, decision))
+        self._approvals[key] = task
+        try:
+            return await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if (current is not None and current.cancelling()) or not task.cancelled():
+                raise
+            return Decision(
+                verdict=Verdict.DENY,
+                reasons=["cancelled by the client while awaiting approval"],
+            )
+        finally:
+            if self._approvals.get(key) is task:
+                del self._approvals[key]
+
     # -- tools/call --
 
     async def _tools_call(
@@ -353,7 +390,7 @@ class HttpProxy:
         )
         decision = await self.engine.on_tool_call(call)
         if decision.verdict is Verdict.ASK:
-            decision = await self.engine.resolve_ask(call, decision)
+            decision = await self._await_approval(call, decision)
         if decision.verdict is Verdict.DENY:
             return JSONResponse(
                 {

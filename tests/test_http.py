@@ -546,3 +546,45 @@ async def test_stdio_reads_the_client_name_from_meta(tmp_path: Path) -> None:
     assert client.name == "aditya"
     assert engine.registry.client_servers("aditya") == ["web"]
     await engine.close()
+
+
+async def test_cancelled_call_awaiting_approval_never_reaches_upstream(tmp_path: Path) -> None:
+    release = asyncio.Event()
+    withdrawn: list[bool] = []
+    ask = StaticPolicy(
+        Policy.model_validate(
+            {"rules": [{"name": "ask", "when": {"tool": "run_sql"}, "then": "ask"}]}
+        )
+    )
+    async with _raw(tmp_path, policy=ask) as (url, engine):
+
+        async def slow_human(event: Any, decision: Any) -> Any:
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                withdrawn.append(True)
+                raise
+            return decision.model_copy(update={"verdict": "allow"})
+
+        engine.resolve_ask = slow_human  # type: ignore[method-assign]
+        call = {
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {"name": "run_sql", "arguments": {"query": "select 1"}},
+        }
+        cancel = {
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"requestId": 11},
+        }
+        async with httpx2.AsyncClient() as client:
+            pending = asyncio.create_task(client.post(url, headers=HEADERS, json=call))
+            await asyncio.sleep(0.2)
+            note = await client.post(url, headers=HEADERS, json=cancel)
+            release.set()
+            reply = await asyncio.wait_for(pending, 5)
+    assert note.status_code == 202 and withdrawn == [True]
+    assert [s for s in SEEN if s["method"] == "POST"] == []  # neither the call nor the cancel
+    assert reply.json()["result"]["isError"] is True
+    assert "cancelled by the client" in reply.json()["result"]["content"][0]["text"]
