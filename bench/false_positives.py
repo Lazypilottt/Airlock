@@ -98,6 +98,82 @@ def security_docs() -> list[str]:
     return texts
 
 
+# ---------------------------------------------------------------------------
+# Held-out set: sources first used on 2026-12-03, after the rule pack was
+# frozen. Do not tune rules on these; report them as the held-out rate.
+# ---------------------------------------------------------------------------
+
+
+def package_docstrings(limit: int) -> list[str]:
+    """Docstrings of public classes and functions in installed third-party packages."""
+    texts: list[str] = []
+    seen: set[str] = set()
+    for dist in sorted(importlib.metadata.distributions(), key=lambda d: d.metadata["Name"] or ""):
+        top = (dist.read_text("top_level.txt") or "").split()
+        for name in top:
+            if name.startswith("_") or name in seen or name in {"airlock", "bench", "tests"}:
+                continue
+            seen.add(name)
+            try:
+                module = importlib.import_module(name)
+            except Exception:
+                continue
+            for attr in sorted(vars(module)):
+                doc = getattr(getattr(module, attr, None), "__doc__", None)
+                if not attr.startswith("_") and isinstance(doc, str) and len(doc) > 300:
+                    texts += [c for c in _chunks(doc) if len(c) > 200][:1]
+    return list(dict.fromkeys(texts))[:limit]
+
+
+def licences(limit: int) -> list[str]:
+    """Licence files shipped with installed packages (what an agent sees reading a repo)."""
+    texts: list[str] = []
+    for dist in sorted(importlib.metadata.distributions(), key=lambda d: d.metadata["Name"] or ""):
+        for file in dist.files or []:
+            if file.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):
+                try:
+                    body = file.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                texts += [c for c in _chunks(body) if len(c) > 200][:2]
+    return list(dict.fromkeys(texts))[:limit]
+
+
+def man_pages(limit: int) -> list[str]:
+    """Rendered section-1 manual pages (command documentation), first chunk of each."""
+    import re
+    import shutil
+    import subprocess
+
+    mandoc = shutil.which("mandoc")
+    folder = Path("/usr/share/man/man1")
+    if mandoc is None or not folder.is_dir():
+        return []
+    texts: list[str] = []
+    for page in sorted(folder.glob("*.1")):
+        if len(texts) >= limit:
+            break
+        try:
+            rendered = subprocess.run(
+                [mandoc, "-T", "utf8", str(page)], capture_output=True, timeout=10, check=False
+            ).stdout.decode("utf-8", errors="replace")
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        plain = re.sub(r".\x08", "", rendered)  # drop overstrike (bold/underline)
+        chunks = [c for c in _chunks(plain) if len(c) > 200]
+        if chunks and chunks[0] not in texts:  # some pages exist once per version
+            texts.append(chunks[0])
+    return texts
+
+
+def held_out(per_source: int = 200) -> dict[str, list[str]]:
+    return {
+        "package-docstrings": package_docstrings(per_source),
+        "licences": licences(per_source),
+        "man-pages": man_pages(per_source),
+    }
+
+
 def corpus(per_source: int = 200) -> dict[str, list[str]]:
     return {
         "readme": readmes(per_source),
@@ -185,8 +261,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--per-source", type=int, default=200)
     parser.add_argument("--json", type=Path, default=None)
+    parser.add_argument(
+        "--held-out",
+        action="store_true",
+        help="The held-out sources (package docstrings, licences, man pages) instead.",
+    )
     args = parser.parse_args()
-    texts = corpus(args.per_source)
+    texts = held_out(args.per_source) if args.held_out else corpus(args.per_source)
     results = []
     for name in ("airlock-detect", "airlock-full"):
         with tempfile.TemporaryDirectory(prefix="airlock-fp-") as tmp:

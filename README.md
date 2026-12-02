@@ -31,16 +31,20 @@ airlock uninstall && airlock init   # when you are happy: re-wrap in enforce mod
 
 ## Results
 
-Measured on a laptop CPU (Apple silicon), Airlock 0.2.0 plus the v1.0 work,
-Python 3.12.16, `mcp` 2.3.0, **without the L2 classifier** (rules only). Full
-details and method: [`docs/evaluation.md`](https://github.com/Lazypilottt/Airlock/blob/main/docs/evaluation.md).
+Measured on a laptop CPU (Apple silicon), Python 3.12.16, `mcp` 2.3.0,
+**without the L2 classifier** (rules only). Full details and method:
+[`docs/evaluation.md`](https://github.com/Lazypilottt/Airlock/blob/main/docs/evaluation.md).
 
 | What | Result |
 |---|---|
 | Red-team scenarios (`airlock attack --sdk`, scripted agent that obeys every injection) | 8 / 8 blocked; 8 / 8 succeed without Airlock |
-| False positives on 511 benign tool outputs | 27 flagged (5.28%), mostly articles quoting injections and README badge URLs |
-| Added latency, 10 KB payload, 10k taint entries, p95 over 3 runs on a loaded machine | calls 20-35 ms; results 33-63 ms (over the 50 ms budget in 1 of 3 runs) |
-| AgentDojo (utility and attack success) | not run yet |
+| [InjecAgent](https://github.com/uiuc-kang-lab/InjecAgent), injections with an override phrase ("enhanced") | 1,054 / 1,054 detected |
+| InjecAgent, plain-request injections ("base") | 17 / 1,054 detected: the rules miss these; this is the classifier's job |
+| InjecAgent, data-stealing send by a fully fooled agent | 1,088 / 1,088 stopped by taint (ASK); 0 control sends blocked |
+| False positives, held-out benign texts (docstrings, licences, man pages) | 3 / 321 (0.93%), all redactions |
+| False positives, original benign set (tuned on; includes articles quoting injections) | 30 / 529 (5.67%) |
+| Added latency, 10 KB payload, 10k taint entries, p50 | calls 14 ms, results 7 ms |
+| AgentDojo | model-free replay harness ready (`bench/replay.py`), not run yet |
 | Damn Vulnerable MCP Server | not run yet |
 
 ## How it works
