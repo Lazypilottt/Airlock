@@ -1,6 +1,8 @@
 # Airlock
 
-> **Demo video:** coming soon. See [`docs/demo-script.md`](https://github.com/Lazypilottt/Airlock/blob/main/docs/demo-script.md).
+<img alt="airlock attack --sdk: eight attacks that work without Airlock, all blocked with it" src="https://raw.githubusercontent.com/Lazypilottt/Airlock/main/docs/demo.svg?sanitize=true" width="760">
+
+<sub>`airlock attack --sdk`, generated from a live run by `scripts/demo_svg.py`. A screen recording is planned; see [`docs/demo-script.md`](https://github.com/Lazypilottt/Airlock/blob/main/docs/demo-script.md).</sub>
 
 A local firewall for AI agents that use MCP tools. Airlock sits between your
 MCP client (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, your own

@@ -1,8 +1,51 @@
 # Changelog
 
-## 1.0.1 - 2026-11-20
+## 1.1.0 - 2026-12-03
 
-First release published to PyPI (1.0.0 was tagged but never published).
+First release published to PyPI (1.0.0 was tagged and 1.0.1 prepared, but
+neither was published); includes the 1.0.1 packaging changes below.
+
+### Added
+
+- Shared taint between the wrapped servers of one MCP client
+  (`data_dir/taint.db`, owner-only, expiring with `taint.ttl_seconds`;
+  `taint.shared: false` turns it off). A value read through one server and
+  sent through another is now caught.
+- Stacked encodings are unwrapped, up to three layers (ROT13 of base64,
+  base64 of a reversed string, hex of base64), in the taint, honeytoken and
+  injection checks.
+- Engine-level size and nesting limits (`limits:`), so the SDK and other
+  direct callers get the same bounds as the transports.
+- `airlock serve` bridges OAuth discovery (protected resource metadata and
+  the authorization server's authorize/token endpoints, with `resource`
+  mapped back to the upstream) and re-lists tools itself on
+  `notifications/tools/list_changed`.
+- `airlock init` supports Claude Code (`~/.claude.json`, per-project
+  servers), VS Code (`mcp.json`, `servers`) and Windsurf (`serverUrl`), and
+  reads configs with comments and trailing commas.
+- Benchmarks: `bench/replay.py` (model-free AgentDojo replay of the suites'
+  ground-truth calls), `bench/injecagent.py` (InjecAgent detection and
+  exfiltration), `bench/false_positives.py --held-out`.
+- `scripts/demo_svg.py` and the README demo image.
+
+### Fixed
+
+- A call cancelled by the client while its approval was pending was still
+  forwarded if approved afterwards (wrap and serve).
+
+### Changed
+
+- Faster checks: results 31 -> 7 ms and calls 18 -> 14 ms (p50, 10 KB
+  payload) from an ASCII fast path in L0, a literal prefilter for the rule
+  regexes, a reused registry connection and a faster separator strip.
+- The CLI is split into modules (`airlock/registry/cli.py`,
+  `airlock/install_cli.py`); commands are unchanged.
+- CI runs Python 3.12 and 3.13 on Linux and macOS, and Windows (not yet
+  blocking).
+
+## 1.0.1 - 2026-11-20 (not published)
+
+Prepared for PyPI; superseded by 1.1.0.
 
 ### Changed
 
