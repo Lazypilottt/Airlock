@@ -139,17 +139,20 @@ with respect to the classifier, not an indication that the result is benign.
 Found while trying to get tainted data and honeytokens past Airlock (v0.2
 review). These are caught, with regression tests in `tests/test_review.py`:
 a value split across arguments or inside one argument, spaced out, upper-cased,
-base64, base32, hex, URL-encoded, ROT13, reversed, an email spelled
-`alice [at] evil [dot] example`, and data written through an intermediate tool
-and then sent by reference (a file id returned for tainted data). These are
-not:
+base64, base32, hex, URL-encoded, ROT13, reversed, up to three of those
+stacked (ROT13 of base64, base64 of a reversed string, hex of base64), an
+email spelled `alice [at] evil [dot] example`, and data written through an
+intermediate tool and then sent by reference (a file id returned for tainted
+data). These are not:
 
 - **Paraphrase and summarisation.** Matching is lexical. An agent that
   rewrites a value in its own words, or sends a summary of a secret document,
   is not caught.
-- **Stacked encodings.** Each decoding view undoes one layer. ROT13 of base64,
-  base64 of a reversed string, a custom cipher, spelling digits out as words:
-  not caught.
+- **Deep or custom encodings.** Decoding stops after three layers, and only
+  undoes base64, base32, hex, URL and HTML encoding, punycode, reversal and
+  ROT13. A fourth layer, a custom cipher (XOR, a key-dependent shift),
+  compression or spelling digits out as words is not caught. Reversal and
+  ROT13 are not applied on top of each other.
 - **Short values split across arguments.** The joined-arguments scan only
   reassembles long tokens and API keys; an email address or phone number
   split across fields is not reassembled.

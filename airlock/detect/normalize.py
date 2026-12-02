@@ -81,6 +81,10 @@ _CONFUSABLES: Final = str.maketrans(
 )
 
 
+_MAX_DECODE_LAYERS: Final = 3
+_MAX_DECODED_BLOBS: Final = 64
+
+
 class _HTMLExtractor(HTMLParser):
     """Collect potentially hidden HTML text and metadata."""
 
@@ -209,19 +213,41 @@ def normalize(text: str) -> NormalizedText:
     )
     decoded: list[str] = []
     decoded_mappings: list[int] = []
-    for kind, pattern in blob_patterns:
-        for match in pattern.finditer(text):
-            value = _decode_blob(match.group(), kind)
-            if value:
-                findings.append(Finding(f"decoded_{kind}", value, match.start(), match.end()))
-                decoded.append(value)
-                source_start, source_end = NormalizedText(text, (), tuple(mapping)).original_span(
-                    match.start(), match.end()
-                )
-                source_width = max(1, source_end - source_start)
-                decoded_mappings.extend(
-                    source_start + min(index, source_width - 1) for index in range(len(value))
-                )
+    seen: set[str] = set()
+    # Each pass decodes the blobs found by the previous one, so stacked
+    # encodings (base64 of base64, hex of URL-encoded text) are unwrapped.
+    frontier: list[tuple[str, tuple[int, int] | None]] = [(text, None)]
+    for _ in range(_MAX_DECODE_LAYERS):
+        following: list[tuple[str, tuple[int, int] | None]] = []
+        for source_text, outer in frontier:
+            for kind, pattern in blob_patterns:
+                for match in pattern.finditer(source_text):
+                    if len(decoded) >= _MAX_DECODED_BLOBS:
+                        break
+                    value = _decode_blob(match.group(), kind)
+                    if not value or value in seen:
+                        continue
+                    seen.add(value)
+                    if outer is None:
+                        findings.append(
+                            Finding(f"decoded_{kind}", value, match.start(), match.end())
+                        )
+                        span = NormalizedText(text, (), tuple(mapping)).original_span(
+                            match.start(), match.end()
+                        )
+                    else:
+                        findings.append(Finding(f"decoded_{kind}", value))
+                        span = outer
+                    decoded.append(value)
+                    source_start, source_end = span
+                    source_width = max(1, source_end - source_start)
+                    decoded_mappings.extend(
+                        source_start + min(index, source_width - 1) for index in range(len(value))
+                    )
+                    following.append((value, span))
+        if not following:
+            break
+        frontier = following
     decoded_suffix = "\n" + "\n".join(decoded)
     if decoded and not text.endswith(decoded_suffix):
         text += "\n" + "\n".join(decoded)

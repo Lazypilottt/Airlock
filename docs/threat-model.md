@@ -54,7 +54,8 @@ result, whether to let it through, change it, ask the user, or stop it.
 ## What Airlock does not stop
 
 See the Limits section of the README and `docs/known-issues.md`. In short:
-paraphrased or summarised data, stacked encodings, attacks phrased in ways
+paraphrased or summarised data, encodings deeper than three layers or
+custom ciphers, attacks phrased in ways
 the rules and classifier have not seen, misuse that stays inside one tool
 (command injection inside a server), excessive tool permissions unless a
 policy rule covers them, traffic that bypasses Airlock, and taint across

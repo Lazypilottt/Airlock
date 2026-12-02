@@ -10,8 +10,9 @@ Every tainted value gets a *match key* in one of two families:
 Outbound argument strings are expanded into *views* (lowercased, URL-decoded,
 punycode-decoded, HTML-unescaped, base64/base32/hex-decoded blobs, reversed,
 ROT13, and with spelled-out ``[at]``/``[dot]`` undone) and every view is
-searched for keys of the matching family. Each view undoes one layer; stacked
-encodings (ROT13 of base64, say) are not unwrapped.
+searched for keys of the matching family. Decoding is repeated up to three
+layers deep, so stacked encodings (ROT13 of base64, base64 of a reversed
+string) are unwrapped; custom ciphers and paraphrase are not.
 """
 
 from __future__ import annotations
@@ -46,6 +47,12 @@ _SPELLED_AT = re.compile(r"\s*[\[({<]\s*at\s*[\])}>]\s*", re.IGNORECASE)
 _SPELLED_DOT = re.compile(r"\s*[\[({<]\s*dot\s*[\])}>]\s*", re.IGNORECASE)
 _MAX_DECODE_ROUNDS: Final = 3
 _MAX_BLOBS: Final = 64
+# Stacked decoding: at most this many layers, views, and characters across all
+# decoded views (a multiple of the input, so the cost stays linear).
+_MAX_LAYERS: Final = 3
+_MAX_VIEWS: Final = 128
+_VIEW_BUDGET_FACTOR: Final = 8
+_MIN_VIEW_BUDGET: Final = 16_384
 
 
 def clean(text: str) -> str:
@@ -169,37 +176,37 @@ def _decode_hex(blob: str) -> str | None:
         return None
 
 
-def views(value: str) -> list[View]:
-    """Return decoded, lowercased views of an outbound string, plain view first."""
-    cleaned = clean(value)
-    lowered = cleaned.lower()
-    result = [View("plain", lowered)]
-    seen = {lowered}
+_WHOLE_STRING: Final = frozenset({"reversed", "rot13"})
+# Reversal and ROT13 keep runs of base64-alphabet characters as such runs, so a
+# text without one has no blob in its reversed or ROT13 form either.
+_BLOB_RUN = re.compile(r"[A-Za-z0-9+/_=-]{16}")
 
-    def _add(how: str, text: str) -> None:
-        text = text.lower()
-        if text not in seen:
-            seen.add(text)
-            result.append(View(how, text))
 
-    if "%" in cleaned or "+" in cleaned:
-        _add("url-decoded", url_decode(cleaned))
-    if "xn--" in lowered:
-        _add("punycode", decode_punycode_labels(lowered))
-    if "&" in cleaned and ";" in cleaned:
-        _add("html", html.unescape(cleaned))
-    if _SPELLED_AT.search(cleaned) or _SPELLED_DOT.search(cleaned):
-        _add("deobfuscated", _SPELLED_DOT.sub(".", _SPELLED_AT.sub("@", cleaned)))
+def _layer(text: str, *, transforms: bool = True) -> list[tuple[str, str]]:
+    """Undo one layer of encoding; ``text`` keeps its case (base64 needs it).
 
+    ``transforms`` adds the whole-string reversal and ROT13; they are skipped on
+    a text that is itself such a transform (reversed ROT13 is not worth a view
+    the size of the whole input).
+    """
+    out: list[tuple[str, str]] = []
+    if "%" in text or "+" in text:
+        out.append(("url-decoded", url_decode(text)))
+    if "xn--" in text.lower():
+        out.append(("punycode", decode_punycode_labels(text)))
+    if "&" in text and ";" in text:
+        out.append(("html", html.unescape(text)))
+    if _SPELLED_AT.search(text) or _SPELLED_DOT.search(text):
+        out.append(("deobfuscated", _SPELLED_DOT.sub(".", _SPELLED_AT.sub("@", text))))
     blobs = 0
-    for match in _BASE64_BLOB.finditer(cleaned):
+    for match in _BASE64_BLOB.finditer(text):
         if blobs >= _MAX_BLOBS:
             break
         decoded = _decode_base64(match.group(0).rstrip("="))
         if decoded is not None:
             blobs += 1
-            _add("base64", clean(decoded))
-    for match in _HEX_BLOB.finditer(cleaned):
+            out.append(("base64", decoded))
+    for match in _HEX_BLOB.finditer(text):
         if blobs >= _MAX_BLOBS:
             break
         if len(match.group(0)) % 2:
@@ -207,22 +214,53 @@ def views(value: str) -> list[View]:
         decoded = _decode_hex(match.group(0))
         if decoded is not None:
             blobs += 1
-            _add("hex", clean(decoded))
-    for match in _BASE32_BLOB.finditer(cleaned):
+            out.append(("hex", decoded))
+    for match in _BASE32_BLOB.finditer(text):
         if blobs >= _MAX_BLOBS:
             break
         decoded = _decode_base32(match.group(0))
         if decoded is not None:
             blobs += 1
-            _add("base32", clean(decoded))
-    # A decoded blob may itself be URL-encoded (base64 of a query string, say).
-    for view in list(result[1:]):
-        if view.how in {"base64", "base32", "hex"} and "%" in view.text:
-            _add(view.how, url_decode(view.text))
-    # Trivial transformations of the whole string.
-    _add("reversed", lowered[::-1])
-    if any(char.isalpha() for char in lowered):
-        _add("rot13", codecs.encode(lowered, "rot13"))
+            out.append(("base32", decoded))
+    if transforms:
+        out.append(("reversed", text[::-1]))
+        if any(char.isalpha() for char in text):
+            out.append(("rot13", codecs.encode(text, "rot13")))
+    return out
+
+
+def views(value: str, *, layers: int = _MAX_LAYERS) -> list[View]:
+    """Return decoded, lowercased views of an outbound string, plain view first.
+
+    Decoding is applied up to ``layers`` times, so stacked encodings (ROT13 of
+    base64, base64 of a reversed string, hex of URL-encoded text) are undone;
+    a nested view is labelled with every step, outermost first
+    (``rot13+base64``). The number of views and their total size are bounded.
+    """
+    cleaned = clean(value)
+    lowered = cleaned.lower()
+    result = [View("plain", lowered)]
+    seen = {lowered}
+    budget = max(_MIN_VIEW_BUDGET, _VIEW_BUDGET_FACTOR * len(cleaned))
+    frontier: list[tuple[str, str]] = [("", cleaned)]
+    for _ in range(layers):
+        following: list[tuple[str, str]] = []
+        for prefix, text in frontier:
+            last = prefix.rsplit("+", 1)[-1]
+            for how, decoded in _layer(text, transforms=last not in _WHOLE_STRING):
+                decoded = clean(decoded)
+                low = decoded.lower()
+                if low in seen or len(result) >= _MAX_VIEWS or len(low) > budget:
+                    continue
+                seen.add(low)
+                budget -= len(low)
+                label = f"{prefix}+{how}" if prefix else how
+                result.append(View(label, low))
+                if how not in _WHOLE_STRING or _BLOB_RUN.search(decoded):
+                    following.append((label, decoded))
+        if not following:
+            break
+        frontier = following
     return result
 
 

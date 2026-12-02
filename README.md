@@ -79,7 +79,7 @@ flowchart LR
 Airlock does **not** catch:
 
 - data that is paraphrased, summarised or re-encoded in ways it does not
-  decode (stacked encodings, custom ciphers);
+  decode (more than three stacked layers, custom ciphers, compression);
 - injections phrased in ways its rules and classifier have not seen;
 - harm done inside a single tool (command injection in a server, a tool with
   more permissions than it needs) unless a policy rule covers it;

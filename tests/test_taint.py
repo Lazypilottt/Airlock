@@ -665,3 +665,27 @@ async def test_e2e_wrap_trusted_value_allows_send(tmp_path: Path) -> None:
     result = await _read_then_send(params, EMAIL)
     assert not result.is_error
     assert _sent(tmp_path) == [{"to": EMAIL, "body": "hello"}]
+
+
+def test_views_unwrap_stacked_encodings() -> None:
+    import codecs
+
+    b64 = base64.b64encode(f"to={EMAIL}".encode()).decode()
+    stacked = {
+        "rot13 of base64": codecs.encode(b64, "rot13"),
+        "base64 of reversed": base64.b64encode(EMAIL[::-1].encode()).decode(),
+        "hex of base64": b64.encode().hex(),
+        "base64 of base64": base64.b64encode(b64.encode()).decode(),
+        "base64 of url-encoded": base64.b64encode(quote(EMAIL, safe="").encode()).decode(),
+    }
+    for name, payload in stacked.items():
+        found = [view.how for view in views(f"note {payload}") if EMAIL in view.text]
+        assert found, name
+        assert "+" in found[0] or name == "base64 of url-encoded", (name, found)
+
+
+def test_stacked_views_are_bounded() -> None:
+    text = " ".join(base64.b64encode(f"chunk {i} ".encode() * 4).decode() for i in range(400))
+    result = views(text)
+    assert len(result) <= 128
+    assert sum(len(view.text) for view in result) <= 9 * len(text) + 16_384
