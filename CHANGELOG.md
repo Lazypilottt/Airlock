@@ -32,6 +32,21 @@ neither was published); includes the 1.0.1 packaging changes below.
 
 - A call cancelled by the client while its approval was pending was still
   forwarded if approved afterwards (wrap and serve).
+- Secret masking in audit previews, approval prompts and alerts:
+  - Values of secret-looking names are masked whatever their length or
+    characters (`"password": "hunter2"`, `DB_PASSWORD=x`, `?api_key=x`),
+    including camelCase names (`clientSecret`, `refreshToken`) and JSON
+    inside a JSON string (tool result text).
+  - Newly masked: passwords in URLs (`postgres://user:pass@host`), Basic
+    and other `Authorization` values, private keys with no END line, PGP
+    key blocks, AWS temporary keys (`ASIA`), and GitLab, Hugging Face, npm,
+    PyPI and SendGrid tokens.
+  - The high-entropy check took quadratic time on long runs without
+    whitespace (2.3 s for 80 KB, minutes for 1 MiB, blocking the proxy); it
+    is now linear and no longer masks hex hashes in compact JSON.
+  - Previews mask only what they keep (plus a margin that grows if masking
+    shortens the text): 230 ms -> 2 ms for a 1 MB result.
+  - "the bearer of ..." in prose is no longer masked.
 
 ### Changed
 

@@ -37,6 +37,23 @@ The engine refuses to inspect a tool call or result over `limits:` (default
 closed` it is denied, under `open` it passes uninspected. The transports also
 cap each message at 1 MiB. Neither bounds the number of calls per second.
 
+## Secret masking in logs and prompts
+
+Previews in the audit log, approval prompts and alerts are masked by pattern
+(`airlock/audit/secrets.py`), which is best effort:
+
+- A secret with no known format and no secret-looking name next to it is
+  masked only if it looks random (24+ characters mixing lower case, upper
+  case and digits).
+- An unquoted value is masked up to the first space (`passphrase=correct
+  horse` keeps `horse`); a value on the line after its name, as in a YAML
+  block, is not masked.
+- Masking leans towards hiding too much: ids, paths and pagination tokens
+  that look like tokens, or sit under names like `token` or `*_key`, may be
+  masked too.
+- A value tainted as `secret` is hidden from approval prompts by its taint,
+  whatever its format.
+
 ## Optional classifier availability
 
 Prompt Guard is optional and gated. Unless `classifier.required` is enabled,

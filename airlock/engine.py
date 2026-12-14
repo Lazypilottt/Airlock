@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from airlock.approve import Answer, ApprovalOutcome, ApprovalRequest, Approver, NoApprover
-from airlock.audit.secrets import mask_secrets
+from airlock.audit.secrets import sanitize_preview
 from airlock.audit.store import AuditStore
 from airlock.config import AirlockConfig
 from airlock.detect.cascade import CascadeResultCheck
@@ -612,7 +612,7 @@ class Engine:
             text = " ".join(
                 str(item.get("text", "")) for item in event.content if isinstance(item, dict)
             )
-        return mask_secrets(text)[:2000]
+        return sanitize_preview(text, max_length=2000)
 
     # -- Internals ------------------------------------------------------------
 
