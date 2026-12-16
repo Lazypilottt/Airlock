@@ -13,12 +13,13 @@ rug-pulled tool definitions. It runs on your machine and sends nothing
 anywhere unless you turn a feature on.
 
 ```bash
-uv tool install airlock-mcp                  # installs the `airlock` command
-uvx --from airlock-mcp airlock attack --sdk  # or try it once without installing
+uv tool install git+https://github.com/Lazypilottt/Airlock                   # installs the `airlock` command
+uvx --from git+https://github.com/Lazypilottt/Airlock airlock attack --sdk  # or try it once without installing
 ```
 
-The package is `airlock-mcp`; the command it installs is `airlock` (so `uvx`
-needs `--from airlock-mcp`). `pipx install airlock-mcp` works too.
+Airlock installs straight from this repository for now; a PyPI release
+(`airlock-mcp`) is coming. The command it installs is `airlock`.
+`pipx install git+https://github.com/Lazypilottt/Airlock` works too.
 
 ## Quick start
 
