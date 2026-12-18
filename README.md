@@ -1,4 +1,6 @@
-# Airlock
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Lazypilottt/Airlock/main/docs/banner.svg?sanitize=true" alt="Airlock: a firewall for AI agents and their MCP tools" width="100%">
+</p>
 
 <img alt="airlock attack --sdk: eight attacks that work without Airlock, all blocked with it" src="https://raw.githubusercontent.com/Lazypilottt/Airlock/main/docs/demo.svg?sanitize=true" width="760">
 
